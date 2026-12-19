@@ -4,13 +4,17 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
 	"net/mail"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -93,6 +97,12 @@ type OAuthProviderConfig struct {
 	// SignupDisabled — провайдер не входит в OAUTH_SIGNUP_PROVIDER_IDS:
 	// новый аккаунт через него не создаётся, только вход существующего.
 	SignupDisabled bool
+	// Sign in with Apple (KIND=apple): Team ID, Key ID и ключ .p8 из
+	// файла OAUTH_<ID>_PRIVATE_KEY_FILE — из них собирается client_secret-JWT.
+	AppleTeamID     string
+	AppleKeyID      string
+	AppleKeyFile    string
+	ApplePrivateKey *ecdsa.PrivateKey
 }
 
 // Дефолты (prelude): access 15м, refresh 30д, grace 10с, сессия
@@ -430,7 +440,7 @@ func oauthProviderEnv(ec *errConfig, getenv func(string) string, baseURL, id str
 	kind := strings.ToLower(env("KIND"))
 	if kind == "" {
 		switch id {
-		case "google", "github", "telegram":
+		case "google", "github", "telegram", "apple":
 			kind = id
 		default:
 			if p.Issuer != "" {
@@ -441,10 +451,10 @@ func oauthProviderEnv(ec *errConfig, getenv func(string) string, baseURL, id str
 		}
 	}
 	switch kind {
-	case "google", "github", "telegram", "oidc", "oauth2":
+	case "google", "github", "telegram", "apple", "oidc", "oauth2":
 		p.Kind = kind
 	default:
-		ec.addf("%sKIND: must be one of google, github, telegram, oidc, oauth2 (got %q)", prefix, kind)
+		ec.addf("%sKIND: must be one of google, github, telegram, apple, oidc, oauth2 (got %q)", prefix, kind)
 	}
 
 	var defaultScopes []string
@@ -499,6 +509,21 @@ func oauthProviderEnv(ec *errConfig, getenv func(string) string, baseURL, id str
 		defaultScopes = []string{"openid", "profile"}
 		defaultOIDC = true
 		p.SignupWithoutEmail = true
+	case "apple":
+		if p.Issuer == "" {
+			p.Issuer = "https://appleid.apple.com"
+		}
+		if p.AuthURL == "" {
+			p.AuthURL = "https://appleid.apple.com/auth/authorize"
+		}
+		if p.TokenURL == "" {
+			p.TokenURL = "https://appleid.apple.com/auth/token"
+		}
+		if p.JWKSURL == "" {
+			p.JWKSURL = "https://appleid.apple.com/auth/keys"
+		}
+		defaultScopes = []string{"name", "email"}
+		defaultOIDC = true
 	case "oidc":
 		defaultScopes = []string{"openid", "profile", "email"}
 		defaultOIDC = true
@@ -518,6 +543,26 @@ func oauthProviderEnv(ec *errConfig, getenv func(string) string, baseURL, id str
 	}
 	p.OIDC = boolEnv(ec, getenv, prefix+"OIDC", defaultOIDC)
 
+	if p.Kind == "apple" {
+		p.AppleTeamID = env("TEAM_ID")
+		p.AppleKeyID = env("KEY_ID")
+		p.AppleKeyFile = env("PRIVATE_KEY_FILE")
+		if p.AppleTeamID == "" {
+			ec.addf("%sTEAM_ID is required for apple", prefix)
+		}
+		if p.AppleKeyID == "" {
+			ec.addf("%sKEY_ID is required for apple", prefix)
+		}
+		if p.AppleKeyFile == "" {
+			ec.addf("%sPRIVATE_KEY_FILE is required for apple", prefix)
+		} else if pemBytes, err := os.ReadFile(p.AppleKeyFile); err != nil {
+			ec.addf("%sPRIVATE_KEY_FILE: %v", prefix, err)
+		} else if key, err := parseApplePrivateKey(pemBytes); err != nil {
+			ec.addf("%sPRIVATE_KEY_FILE: %v", prefix, err)
+		} else {
+			p.ApplePrivateKey = key
+		}
+	}
 	if p.ClientID == "" {
 		ec.addf("%sCLIENT_ID is required", prefix)
 	}
@@ -687,4 +732,22 @@ func intEnv(ec *errConfig, getenv func(string) string, name string, set func(int
 		return
 	}
 	set(v)
+}
+
+// parseApplePrivateKey разбирает .p8 Sign in with Apple (PEM, PKCS#8,
+// ECDSA P-256) в ключ для подписи client_secret-JWT.
+func parseApplePrivateKey(pemBytes []byte) (*ecdsa.PrivateKey, error) {
+	block, _ := pem.Decode(pemBytes)
+	if block == nil {
+		return nil, errors.New("no PEM block in private key")
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("parse private key: %w", err)
+	}
+	key, ok := parsed.(*ecdsa.PrivateKey)
+	if !ok {
+		return nil, fmt.Errorf("private key is %T, want ECDSA (P-256)", parsed)
+	}
+	return key, nil
 }

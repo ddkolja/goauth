@@ -167,6 +167,9 @@ func run() error {
 
 				AllowSignupWithoutEmail: p.SignupWithoutEmail,
 				DisableSignup:           p.SignupDisabled,
+				AppleTeamID:             p.AppleTeamID,
+				AppleKeyID:              p.AppleKeyID,
+				ApplePrivateKey:         p.ApplePrivateKey,
 			}
 			oauthIDs = append(oauthIDs, p.ID)
 		}

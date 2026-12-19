@@ -312,6 +312,8 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	// Федеративный вход.
 	mux.Handle("GET /oauth/{provider}/begin", oauthLimiter(sec(http.HandlerFunc(s.oauthBegin))))
 	mux.Handle("GET /oauth/{provider}/callback", oauthLimiter(sec(http.HandlerFunc(s.oauthCallback))))
+	// Sign in with Apple присылает callback формой (response_mode=form_post).
+	mux.Handle("POST /oauth/{provider}/callback", oauthLimiter(sec(http.HandlerFunc(s.oauthCallback))))
 
 	// OP-endpoints zitadel (mount отдельных путей: mux корня занят web).
 	opHandler := s.cfg.cfg.Provider

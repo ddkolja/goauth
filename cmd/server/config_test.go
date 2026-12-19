@@ -5,10 +5,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -1575,5 +1582,57 @@ func TestResolveOIDCDiscoveryErrors(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoadConfigAppleSignIn(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "AuthKey_TEST.p8")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+	env := validEnv()
+	env["OAUTH_PROVIDER_IDS"] = "apple"
+	env["OAUTH_APPLE_CLIENT_ID"] = "net.dieza.goauth"
+	env["OAUTH_APPLE_TEAM_ID"] = "3849YNV3QZ"
+	env["OAUTH_APPLE_KEY_ID"] = "HHKPXJRYFT"
+	env["OAUTH_APPLE_PRIVATE_KEY_FILE"] = keyPath
+	cfg, err := loadConfig(envMap(env))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(cfg.OAuthProviders) != 1 {
+		t.Fatalf("providers = %d, want 1", len(cfg.OAuthProviders))
+	}
+	p := cfg.OAuthProviders[0]
+	if p.Kind != "apple" || p.Issuer != "https://appleid.apple.com" || !p.OIDC {
+		t.Fatalf("apple preset = %+v", p)
+	}
+	if p.AuthURL != "https://appleid.apple.com/auth/authorize" || p.TokenURL != "https://appleid.apple.com/auth/token" || p.JWKSURL != "https://appleid.apple.com/auth/keys" {
+		t.Fatalf("apple endpoints = %q %q %q", p.AuthURL, p.TokenURL, p.JWKSURL)
+	}
+	if !reflect.DeepEqual(p.Scopes, []string{"name", "email"}) {
+		t.Fatalf("apple scopes = %v", p.Scopes)
+	}
+	if p.AppleTeamID != "3849YNV3QZ" || p.AppleKeyID != "HHKPXJRYFT" || p.ApplePrivateKey == nil {
+		t.Fatalf("apple key fields = %+v", p)
+	}
+	if p.RedirectURL != "https://auth.example.com/oauth/apple/callback" {
+		t.Fatalf("redirect = %q", p.RedirectURL)
+	}
+
+	// Без TEAM_ID/KEY_ID/KEY_FILE — fail-fast.
+	env2 := validEnv()
+	env2["OAUTH_PROVIDER_IDS"] = "apple"
+	env2["OAUTH_APPLE_CLIENT_ID"] = "net.dieza.goauth"
+	if _, err := loadConfig(envMap(env2)); err == nil || !strings.Contains(err.Error(), "OAUTH_APPLE_") {
+		t.Fatalf("missing apple key env must fail, err = %v", err)
 	}
 }

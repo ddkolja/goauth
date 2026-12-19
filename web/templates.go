@@ -76,6 +76,8 @@ func providerLabel(id string) string {
 		return "Telegram"
 	case "facebook":
 		return "Facebook"
+	case "apple":
+		return "Apple"
 	default:
 		return id
 	}

@@ -3,6 +3,8 @@ package broker
 import (
 	"context"
 	stdcrypto "crypto"
+	"crypto/ecdsa"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -64,6 +66,13 @@ type OAuthProvider struct {
 	// (провайдер не в OAUTH_SIGNUP_PROVIDER_IDS). Вход в существующий
 	// аккаунт (уже привязанный или через линковку по email) не затрагивается.
 	DisableSignup bool
+	// Sign in with Apple: client_secret — это JWT ES256 (iss=AppleTeamID,
+	// sub=ClientID, aud=Issuer), подписанный ключом .p8 (AppleKeyID,
+	// ApplePrivateKey); authorize запрашивается с response_mode=form_post,
+	// а callback приходит POST-ом.
+	AppleTeamID     string
+	AppleKeyID      string
+	ApplePrivateKey *ecdsa.PrivateKey
 }
 
 // FederatedIdentityStore — алиас store.FederatedIdentityStore для обратной совместимости.
@@ -91,6 +100,38 @@ func (s *AuthService) oauthConfig(p OAuthProvider) oauth2.Config {
 		Scopes:       p.Scopes,
 		Endpoint:     oauth2.Endpoint{AuthURL: p.AuthURL, TokenURL: p.TokenURL},
 	}
+}
+
+// isAppleSignIn сообщает, что провайдер — Sign in with Apple с
+// генерируемым client_secret-JWT (AppleKeyID + ключ .p8).
+func isAppleSignIn(p OAuthProvider) bool {
+	return p.AppleKeyID != ""
+}
+
+// signAppleClientSecret собирает client_secret-JWT для Sign in with Apple:
+// header {alg: ES256, kid: AppleKeyID}, claims {iss: AppleTeamID, iat, exp,
+// aud: Issuer, sub: ClientID}; подпись ECDSA P-256 (r||s, 64 байта).
+// Срок жизни — 5 минут (Apple допускает до 6 месяцев; короткий срок
+// безопаснее и не требует кэширования).
+func (s *AuthService) signAppleClientSecret(p OAuthProvider) (string, error) {
+	if p.ApplePrivateKey == nil || p.AppleKeyID == "" || p.AppleTeamID == "" {
+		return "", fmt.Errorf("%w: apple sign-in key not configured", ErrInvalidConfig)
+	}
+	now := s.now()
+	header := fmt.Sprintf(`{"alg":"ES256","kid":%q}`, p.AppleKeyID)
+	claims := fmt.Sprintf(`{"iss":%q,"iat":%d,"exp":%d,"aud":%q,"sub":%q}`,
+		p.AppleTeamID, now.Unix(), now.Add(5*time.Minute).Unix(), p.Issuer, p.ClientID)
+	enc := base64.RawURLEncoding.EncodeToString
+	signing := enc([]byte(header)) + "." + enc([]byte(claims))
+	sum := sha256.Sum256([]byte(signing))
+	r, ss, err := ecdsa.Sign(rand.Reader, p.ApplePrivateKey, sum[:])
+	if err != nil {
+		return "", fmt.Errorf("apple client secret: sign: %w", err)
+	}
+	sig := make([]byte, 64)
+	r.FillBytes(sig[:32])
+	ss.FillBytes(sig[32:])
+	return signing + "." + enc(sig), nil
 }
 
 // oauthStatePayload — содержимое зашифрованной state-cookie.
@@ -195,10 +236,15 @@ func (s *AuthService) beginOAuthState(providerID, requestID, linkSub string) (au
 		return "", "", err
 	}
 	cfg := s.oauthConfig(p)
-	u := cfg.AuthCodeURL(state,
+	opts := []oauth2.AuthCodeOption{
 		oauth2.S256ChallengeOption(verifier),
 		oauth2.SetAuthURLParam("nonce", nonce),
-	)
+	}
+	if isAppleSignIn(p) {
+		// Apple с scope name/email требует ответ формой (POST на callback).
+		opts = append(opts, oauth2.SetAuthURLParam("response_mode", "form_post"))
+	}
+	u := cfg.AuthCodeURL(state, opts...)
 	return u, cookieValue, nil
 }
 
@@ -419,6 +465,13 @@ func (s *AuthService) validateOAuthState(providerID, code, stateParam, stateCook
 
 func (s *AuthService) exchangeOAuthClaims(ctx context.Context, providerID string, p OAuthProvider, code string, payload oauthStatePayload) (upstreamClaims, error) {
 	cfg := s.oauthConfig(p)
+	if isAppleSignIn(p) {
+		secret, err := s.signAppleClientSecret(p)
+		if err != nil {
+			return upstreamClaims{}, fmt.Errorf("%w: %w", ErrOAuthFailed, err)
+		}
+		cfg.ClientSecret = secret
+	}
 	exCtx, cancel := s.upstreamCtx(ctx)
 	defer cancel()
 	token, err := cfg.Exchange(s.exchangeCtx(exCtx), code, oauth2.VerifierOption(payload.Verifier))

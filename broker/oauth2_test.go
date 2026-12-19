@@ -3,6 +3,8 @@ package broker
 import (
 	"context"
 	stdcrypto "crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -2372,5 +2374,67 @@ func TestOAuthSignupWithoutEmail(t *testing.T) {
 	res2, _, _, err := beginAndCallback(t, e, prov, "google")
 	if err != nil || res2.User.UserID != res.User.UserID {
 		t.Fatalf("returning login: err=%v res=%+v, want same user %d", err, res2, res.User.UserID)
+	}
+}
+
+func TestSignAppleClientSecret(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	now := time.Unix(1_700_000_000, 0).UTC()
+	svc := &AuthService{now: func() time.Time { return now }}
+	p := OAuthProvider{
+		ClientID: "net.dieza.goauth", Issuer: "https://appleid.apple.com",
+		AppleTeamID: "3849YNV3QZ", AppleKeyID: "HHKPXJRYFT", ApplePrivateKey: key,
+	}
+	secret, err := svc.signAppleClientSecret(p)
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	parts := strings.Split(secret, ".")
+	if len(parts) != 3 {
+		t.Fatalf("not a JWT: %q", secret)
+	}
+	dec := base64.RawURLEncoding
+	hdrRaw, _ := dec.DecodeString(parts[0])
+	var hdr struct{ Alg, Kid string }
+	if err := json.Unmarshal(hdrRaw, &hdr); err != nil {
+		t.Fatalf("header: %v", err)
+	}
+	if hdr.Alg != "ES256" || hdr.Kid != "HHKPXJRYFT" {
+		t.Fatalf("header = %+v", hdr)
+	}
+	claimsRaw, _ := dec.DecodeString(parts[1])
+	var claims struct {
+		Iss string `json:"iss"`
+		Sub string `json:"sub"`
+		Aud string `json:"aud"`
+		Iat int64  `json:"iat"`
+		Exp int64  `json:"exp"`
+	}
+	if err := json.Unmarshal(claimsRaw, &claims); err != nil {
+		t.Fatalf("claims: %v", err)
+	}
+	if claims.Iss != "3849YNV3QZ" || claims.Sub != "net.dieza.goauth" || claims.Aud != "https://appleid.apple.com" {
+		t.Fatalf("claims = %+v", claims)
+	}
+	if claims.Iat != now.Unix() || claims.Exp-claims.Iat != 300 {
+		t.Fatalf("iat/exp = %d/%d", claims.Iat, claims.Exp)
+	}
+	sig, _ := dec.DecodeString(parts[2])
+	if len(sig) != 64 {
+		t.Fatalf("es256 signature must be r||s 64 bytes, got %d", len(sig))
+	}
+	sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	r := new(big.Int).SetBytes(sig[:32])
+	ss := new(big.Int).SetBytes(sig[32:])
+	if !ecdsa.Verify(&key.PublicKey, sum[:], r, ss) {
+		t.Fatal("signature does not verify")
+	}
+	// Без ключа — ошибка конфигурации, не паника.
+	p.ApplePrivateKey = nil
+	if _, err := svc.signAppleClientSecret(p); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("err = %v, want ErrInvalidConfig", err)
 	}
 }

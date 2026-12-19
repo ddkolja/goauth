@@ -737,14 +737,29 @@ func (s *Server) oauthBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clearCookie(w, oauthLinkMarkerCookieName, "/oauth")
-	http.SetCookie(w, broker.NewOAuthStateCookie(cookieValue, s.stateCookieTTL()))
+	s.setOAuthStateCookie(w, providerID, cookieValue)
 	http.Redirect(w, r, authURL, http.StatusSeeOther)
 }
 
-func setOAuthLinkMarkerCookie(w http.ResponseWriter, ttl time.Duration) {
+// setOAuthStateCookie ставит state-cookie OAuth-флоу. Для Apple callback
+// приходит кросс-сайтовым POST (response_mode=form_post), поэтому cookie
+// должна уходить в таком запросе — SameSite=None; Secure.
+func (s *Server) setOAuthStateCookie(w http.ResponseWriter, providerID, cookieValue string) {
+	c := broker.NewOAuthStateCookie(cookieValue, s.stateCookieTTL())
+	if providerID == "apple" {
+		c.SameSite = http.SameSiteNoneMode
+	}
+	http.SetCookie(w, c)
+}
+
+func setOAuthLinkMarkerCookie(w http.ResponseWriter, ttl time.Duration, providerID string) {
 	maxAge := int(ttl.Seconds())
 	if maxAge < 1 {
 		maxAge = 1
+	}
+	sameSite := http.SameSiteLaxMode
+	if providerID == "apple" {
+		sameSite = http.SameSiteNoneMode
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     oauthLinkMarkerCookieName,
@@ -752,7 +767,7 @@ func setOAuthLinkMarkerCookie(w http.ResponseWriter, ttl time.Duration) {
 		Path:     "/oauth",
 		HttpOnly: true,
 		Secure:   true,
-		SameSite: http.SameSiteLaxMode,
+		SameSite: sameSite,
 		MaxAge:   maxAge,
 	})
 }
@@ -786,8 +801,8 @@ func (s *Server) profileOAuthLinkBegin(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	http.SetCookie(w, broker.NewOAuthStateCookie(cookieValue, s.stateCookieTTL()))
-	setOAuthLinkMarkerCookie(w, s.stateCookieTTL())
+	s.setOAuthStateCookie(w, providerID, cookieValue)
+	setOAuthLinkMarkerCookie(w, s.stateCookieTTL(), providerID)
 	http.Redirect(w, r, authURL, http.StatusSeeOther)
 }
 
@@ -806,6 +821,13 @@ func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	providerID := r.PathValue("provider")
 	code := r.URL.Query().Get("code")
 	state := r.URL.Query().Get("state")
+	if r.Method == http.MethodPost {
+		// form_post (Apple): code/state приходят полями формы.
+		if err := r.ParseForm(); err == nil {
+			code = r.PostForm.Get("code")
+			state = r.PostForm.Get("state")
+		}
+	}
 	stateCookie := broker.OAuthStateCookieFromRequest(r)
 	linkCookie, linkErr := r.Cookie(oauthLinkMarkerCookieName)
 	isLinkFlow := linkErr == nil && linkCookie.Value == "1"
