@@ -60,6 +60,10 @@ type OAuthProvider struct {
 	// аккаунт не линкуется по email и не может быть угнан через pre-hijacking:
 	// единственный ключ — (provider, subject).
 	AllowSignupWithoutEmail bool
+	// DisableSignup запрещает создание нового аккаунта через провайдера
+	// (провайдер не в OAUTH_SIGNUP_PROVIDER_IDS). Вход в существующий
+	// аккаунт (уже привязанный или через линковку по email) не затрагивается.
+	DisableSignup bool
 }
 
 // FederatedIdentityStore — алиас store.FederatedIdentityStore для обратной совместимости.
@@ -905,6 +909,12 @@ func (s *AuthService) resolveFederatedLogin(ctx context.Context, providerID stri
 		}
 	}
 
+	// Новый аккаунт: запрещён политикой для провайдеров вне
+	// OAUTH_SIGNUP_PROVIDER_IDS (например facebook/github/telegram, когда
+	// регистрация разрешена только через Google).
+	if p.DisableSignup {
+		return LoginResult{}, fmt.Errorf("%w: provider %q is not allowed to create accounts", ErrOAuthSignupDenied, providerID)
+	}
 	// Новый аккаунт: без email — только для провайдеров с
 	// AllowSignupWithoutEmail (Telegram); email_normalized тогда NULL.
 	if claims.Email == "" && !p.AllowSignupWithoutEmail {

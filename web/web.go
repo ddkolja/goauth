@@ -291,7 +291,7 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.Handle("GET /login", formLimiter(sec(http.HandlerFunc(s.loginPage))))
 	mux.Handle("POST /login", loginSubmitLimiter(sec(http.HandlerFunc(s.loginSubmit))))
 	mux.Handle("POST /login/2fa", totpSubmitLimiter(sec(http.HandlerFunc(s.login2FA))))
-	mux.Handle("GET /register", s.passwordOnly(formLimiter(sec(http.HandlerFunc(s.registerPage)))))
+	mux.Handle("GET /register", formLimiter(sec(http.HandlerFunc(s.registerPage))))
 	mux.Handle("POST /register", s.passwordOnly(authLimiter(sec(http.HandlerFunc(s.registerSubmit)))))
 	mux.Handle("GET /confirm-email", s.passwordOnly(confirmLimiter(sec(http.HandlerFunc(s.confirmEmailPage)))))
 	mux.Handle("POST /confirm-email", s.passwordOnly(confirmLimiter(sec(http.HandlerFunc(s.confirmEmailPage)))))

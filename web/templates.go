@@ -36,6 +36,9 @@ type pageData struct {
 	ClientID       string
 	Scopes         string
 	OAuthProviders []string
+	// SignupProviders — провайдеры, через которых можно создать новый
+	// аккаунт (регистрация только через Google; остальные — только вход).
+	SignupProviders []string
 
 	// 2FA
 	Challenge string
@@ -71,6 +74,8 @@ func providerLabel(id string) string {
 		return "GitHub"
 	case "telegram":
 		return "Telegram"
+	case "facebook":
+		return "Facebook"
 	default:
 		return id
 	}

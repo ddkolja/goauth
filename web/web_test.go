@@ -2706,6 +2706,39 @@ func TestPasswordAuthDisabledAllowlist(t *testing.T) {
 	}
 }
 
+func TestSignupPageOAuthOnlyGoogle(t *testing.T) {
+	env := newWebEnvWebOpt(t, nil, func(c *Config) {
+		c.PasswordAuthDisabled = true
+		c.OAuthProviders = []string{"google", "github", "telegram", "facebook"}
+	})
+
+	// Регистрация — только Google, без парольной формы.
+	resp := env.get(t, "/register")
+	body := bodyOf(t, resp)
+	mustStatus(t, resp, http.StatusOK, "register oauth page")
+	if !strings.Contains(body, "Зарегистрироваться через Google") || !strings.Contains(body, `href="/oauth/google/begin"`) {
+		t.Fatalf("register page must offer Google signup only")
+	}
+	for _, unwanted := range []string{"через GitHub", "через Telegram", "через Facebook", `name="password"`} {
+		if strings.Contains(body, unwanted) {
+			t.Fatalf("register page must not contain %q", unwanted)
+		}
+	}
+	if !strings.Contains(body, `href="/login"`) {
+		t.Fatalf("register page must link back to /login")
+	}
+
+	// Вход — все провайдеры и ссылка на регистрацию.
+	resp = env.get(t, "/login")
+	body = bodyOf(t, resp)
+	mustStatus(t, resp, http.StatusOK, "login page")
+	for _, want := range []string{"Войти через Google", "Войти через GitHub", "Войти через Telegram", "Войти через Facebook", `href="/register"`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("login page missing %q", want)
+		}
+	}
+}
+
 func TestPasswordAuthDisabledNoAllowlistHidesForm(t *testing.T) {
 	env := newWebEnvWebOpt(t, nil, func(c *Config) { c.PasswordAuthDisabled = true })
 	resp := env.get(t, "/login")

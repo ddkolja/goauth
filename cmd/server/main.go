@@ -166,6 +166,7 @@ func run() error {
 				SubjectAsLocalSub:    p.SubjectAsSub,
 
 				AllowSignupWithoutEmail: p.SignupWithoutEmail,
+				DisableSignup:           p.SignupDisabled,
 			}
 			oauthIDs = append(oauthIDs, p.ID)
 		}

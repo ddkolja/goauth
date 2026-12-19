@@ -67,7 +67,7 @@ func redirectSeeOther(w http.ResponseWriter, r *http.Request, path string) {
 // (с ротацией cookie сессии), если OIDC prompt/max_age/subject не требуют
 // повторного входа.
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
-	data := pageData{Title: "Вход", OAuthProviders: s.cfg.cfg.OAuthProviders}
+	data := pageData{Title: "Вход", OAuthProviders: s.cfg.cfg.OAuthProviders, SignupProviders: s.signupProviders()}
 	if rid := r.URL.Query().Get("request_id"); rid != "" {
 		p, err := s.cfg.cfg.Storage.PendingRequest(r.Context(), rid)
 		if err != nil {
@@ -409,7 +409,32 @@ func clearCookie(w http.ResponseWriter, name, path string) {
 
 // --- register / confirm ----------------------------------------------------------
 
+// signupProviders — провайдеры, доступные для регистрации (создания
+// нового аккаунта). По решению владельца регистрация возможна только
+// через Google; остальные провайдеры — только для входа в существующий
+// аккаунт (и привязки в профиле).
+func (s *Server) signupProviders() []string {
+	for _, id := range s.cfg.cfg.OAuthProviders {
+		if id == "google" {
+			return []string{"google"}
+		}
+	}
+	return nil
+}
+
 func (s *Server) registerPage(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.cfg.PasswordAuthDisabled {
+		providers := s.signupProviders()
+		if len(providers) == 0 {
+			s.notFound(w, r)
+			return
+		}
+		s.renderPage(w, http.StatusOK, "register_oauth.html", pageData{
+			Title:           "Регистрация",
+			SignupProviders: providers,
+		})
+		return
+	}
 	s.renderPage(w, http.StatusOK, "register.html", pageData{Title: "Регистрация"})
 }
 
@@ -797,8 +822,14 @@ func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		slog.Warn("oauth callback failed", "provider", providerID, "reason", oauthErrorReason(err))
 		flash := "Вход через провайдера не выполнен. Начните заново."
-		if errors.Is(err, broker.ErrOAuthEmailRequired) {
-			flash = "Аккаунт Telegram не привязан. Войдите по email или через Google/GitHub и привяжите Telegram в профиле."
+		providerName := providerLabel(providerID)
+		switch {
+		case errors.Is(err, broker.ErrOAuthSignupDenied):
+			flash = "Через " + providerName + " нельзя создать новый аккаунт. Зарегистрируйтесь через Google, затем привяжите " + providerName + " в профиле."
+		case errors.Is(err, broker.ErrOAuthLinkingDenied):
+			flash = "Аккаунт с этим адресом уже существует, но вход через " + providerName + " к нему не привязан. Войдите через Google и привяжите " + providerName + " в профиле."
+		case errors.Is(err, broker.ErrOAuthEmailRequired):
+			flash = "Аккаунт Telegram не привязан. Войдите через Google и привяжите Telegram в профиле."
 		}
 		s.renderPage(w, http.StatusForbidden, "message.html", pageData{
 			Title: "Вход через провайдера",
@@ -880,6 +911,8 @@ func oauthErrorReason(err error) string {
 		return "state_invalid"
 	case errors.Is(err, broker.ErrOAuthLinkingDenied):
 		return "linking_denied"
+	case errors.Is(err, broker.ErrOAuthSignupDenied):
+		return "signup_denied"
 	case errors.Is(err, broker.ErrOAuthEmailRequired):
 		return "email_required"
 	case errors.Is(err, store.ErrConflict):

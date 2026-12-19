@@ -1,0 +1,7 @@
+{{template "head" .}}
+<p>Новый аккаунт создаётся только через Google. Остальные способы входа (GitHub, Telegram, Facebook) работают для уже существующего аккаунта — привязать их можно в профиле после регистрации.</p>
+<div class="oauth">
+{{range .SignupProviders}}<a class="btn {{providerClass .}}" href="/oauth/{{pathEscape .}}/begin">{{template "provider-icon" .}}<span>Зарегистрироваться через {{providerLabel .}}</span></a>{{end}}
+</div>
+<p class="links"><a href="/login">Уже есть аккаунт? Войти</a></p>
+{{template "foot"}}

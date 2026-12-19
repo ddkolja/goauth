@@ -44,6 +44,10 @@ var (
 	// ни привязать, ни создать локальный аккаунт (store.CreateUser
 	// требует email_normalized).
 	ErrOAuthEmailRequired = errors.New("broker: oauth2 email required")
+	// ErrOAuthSignupDenied — создание нового аккаунта через провайдера
+	// запрещено политикой (провайдер не в OAUTH_SIGNUP_PROVIDER_IDS):
+	// такой провайдер используется только для входа в существующий аккаунт.
+	ErrOAuthSignupDenied = errors.New("broker: oauth2 signup denied")
 	// ErrFederatedStoreUnavailable — в конфиг не задан
 	// FederatedIdentityStore: проверять/записывать линки негде.
 	ErrFederatedStoreUnavailable = errors.New("broker: federated identity store not configured")

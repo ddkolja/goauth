@@ -90,6 +90,9 @@ type OAuthProviderConfig struct {
 	// SignupWithoutEmail — создавать аккаунт при первом входе, если
 	// провайдер не отдаёт email; включено для kind=telegram.
 	SignupWithoutEmail bool
+	// SignupDisabled — провайдер не входит в OAUTH_SIGNUP_PROVIDER_IDS:
+	// новый аккаунт через него не создаётся, только вход существующего.
+	SignupDisabled bool
 }
 
 // Дефолты (prelude): access 15м, refresh 30д, grace 10с, сессия
@@ -339,7 +342,11 @@ func oauthProvidersEnv(ec *errConfig, getenv func(string) string, baseURL string
 
 	trustEmailIDs := parseProviderIDPolicy(ec, getenv, "OAUTH_TRUST_EMAIL_PROVIDER_IDS", knownIDs)
 	subjectAsSubIDs := parseProviderIDPolicy(ec, getenv, "OAUTH_SUBJECT_AS_SUB_PROVIDER_IDS", knownIDs)
+	signupIDs := parseProviderIDPolicy(ec, getenv, "OAUTH_SIGNUP_PROVIDER_IDS", knownIDs)
 	for i := range providers {
+		if signupIDs != nil && !signupIDs[providers[i].ID] {
+			providers[i].SignupDisabled = true
+		}
 		if trustEmailIDs[providers[i].ID] {
 			if strings.EqualFold(providers[i].ID, "telegram") || providers[i].Kind == "telegram" {
 				ec.addf("OAUTH_TRUST_EMAIL_PROVIDER_IDS: provider %q (telegram) does not provide email and cannot be trusted for linking", providers[i].ID)

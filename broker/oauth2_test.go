@@ -595,6 +595,42 @@ func TestOAuthLinkingDeniedProviderUnverified(t *testing.T) {
 	}
 }
 
+func TestOAuthDisableSignupBlocksNewAccountOnly(t *testing.T) {
+	clock := &testClock{t: time.Unix(1_700_000_000, 0).UTC()}
+	// Новый аккаунт через github при DisableSignup запрещён.
+	prov := newPlainProvider(t, clock.Now)
+	prov.email = "signup-denied@example.com"
+	prov.emailVerified = true
+	e := oauthEnv(t, prov, clock)
+	gh := e.svc.cfg.Providers["github"]
+	gh.DisableSignup = true
+	e.svc.cfg.Providers["github"] = gh
+	if _, _, _, err := beginAndCallback(t, e, prov, "github"); !errors.Is(err, ErrOAuthSignupDenied) {
+		t.Fatalf("callback err=%v, want ErrOAuthSignupDenied", err)
+	}
+	if e.fake.sessionCount() != 0 || len(e.fake.links) != 0 {
+		t.Fatal("denied signup must not create session or link")
+	}
+
+	// Существующий аккаунт с тем же email линкуется trusted-провайдером
+	// (доверенный email, email_verified=true) — запрет касается только signup.
+	prov2 := newPlainProvider(t, clock.Now)
+	prov2.email = "signup-denied@example.com"
+	prov2.emailVerified = true
+	e2 := oauthEnv(t, prov2, clock)
+	gh2 := e2.svc.cfg.Providers["github"]
+	gh2.DisableSignup = true
+	e2.svc.cfg.Providers["github"] = gh2
+	e2.registerConfirmed(t, "signup-denied@example.com", "password-123")
+	res, _, _, err := beginAndCallback(t, e2, prov2, "github")
+	if err != nil {
+		t.Fatalf("existing account login via github must still work: %v", err)
+	}
+	if res.User.UserID == 0 {
+		t.Fatal("expected existing user on link path")
+	}
+}
+
 func TestOAuthFacebookNotTrustedForLinking(t *testing.T) {
 	clock := &testClock{t: time.Unix(1_700_000_000, 0).UTC()}
 	prov := newPlainProvider(t, clock.Now)

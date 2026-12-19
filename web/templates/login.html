@@ -12,6 +12,7 @@
 {{range .OAuthProviders}}<a class="btn {{providerClass .}}" href="/oauth/{{pathEscape .}}/begin{{if $.RequestID}}?request_id={{queryEscape $.RequestID}}{{end}}">{{template "provider-icon" .}}<span>Войти через {{providerLabel .}}</span></a>{{end}}
 </div>
 {{end}}
+{{if .SignupProviders}}<p class="links"><a href="/register">Нет аккаунта? Зарегистрироваться</a></p>{{end}}
 {{if .PasswordOpen}}<p class="links"><a href="/register">Регистрация</a> · <a href="/password-reset">Забыли пароль?</a></p>{{end}}
 {{template "foot"}}
 {{define "provider-icon"}}

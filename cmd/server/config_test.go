@@ -719,6 +719,50 @@ func TestProviderIDPrefix(t *testing.T) {
 	}
 }
 
+func TestLoadConfigOAuthSignupProviders(t *testing.T) {
+	env := validEnv()
+	env["OAUTH_PROVIDER_IDS"] = "google, yandex-ru"
+	env["OAUTH_GOOGLE_CLIENT_ID"] = "g-client"
+	env["OAUTH_YANDEX_RU_CLIENT_ID"] = "y-client"
+	env["OAUTH_YANDEX_RU_AUTH_URL"] = "https://oauth.yandex.ru/authorize"
+	env["OAUTH_YANDEX_RU_TOKEN_URL"] = "https://oauth.yandex.ru/token"
+	env["OAUTH_SIGNUP_PROVIDER_IDS"] = "google"
+	cfg, err := loadConfig(envMap(env))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(cfg.OAuthProviders) != 2 {
+		t.Fatalf("providers = %d, want 2", len(cfg.OAuthProviders))
+	}
+	if cfg.OAuthProviders[0].SignupDisabled {
+		t.Fatalf("google signup must stay enabled")
+	}
+	if !cfg.OAuthProviders[1].SignupDisabled {
+		t.Fatalf("yandex-ru signup must be disabled")
+	}
+
+	// Без OAUTH_SIGNUP_PROVIDER_IDS политика не применяется: signup разрешён всем.
+	env = validEnv()
+	env["OAUTH_PROVIDER_IDS"] = "google"
+	env["OAUTH_GOOGLE_CLIENT_ID"] = "g-client"
+	cfg, err = loadConfig(envMap(env))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.OAuthProviders[0].SignupDisabled {
+		t.Fatalf("signup must be enabled when policy is unset")
+	}
+
+	// Неизвестный id в списке — fail-fast.
+	env = validEnv()
+	env["OAUTH_PROVIDER_IDS"] = "google"
+	env["OAUTH_GOOGLE_CLIENT_ID"] = "g-client"
+	env["OAUTH_SIGNUP_PROVIDER_IDS"] = "google,typo"
+	if _, err := loadConfig(envMap(env)); err == nil || !strings.Contains(err.Error(), "OAUTH_SIGNUP_PROVIDER_IDS") {
+		t.Fatalf("unknown signup provider id must fail, err = %v", err)
+	}
+}
+
 func TestLoadConfigOAuthProviders(t *testing.T) {
 	env := validEnv()
 	env["OAUTH_PROVIDER_IDS"] = "google, yandex-ru"
