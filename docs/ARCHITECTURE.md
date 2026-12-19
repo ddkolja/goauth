@@ -115,7 +115,9 @@ restart-семантика — `docs/SECURITY.md` §5.
 `oidc.NewProvider` строит op.Provider; `web.Mount` регистрирует
 endpoints (`/authorize`, `/oauth/token`, discovery, JWKS, userinfo,
 introspection, revoke, end-session), а также `GET /favicon.ico`
-(`204 No Content`). При старте `EnsureSigningKey` сразу расшифровывает
+(`204 No Content`). Публичная страница `GET /data-deletion` —
+инструкция по удалению данных пользователя (требование Facebook Login):
+контактный адрес выводится из домена `BASE_URL` (`privacy@<host>`). При старте `EnsureSigningKey` сразу расшифровывает
 и парсит активный ключ подписи (`parseSigningKey`), а `cmd/server` может
 подключать предыдущие мастер-ключи (`APP_MASTER_KEY_PREVIOUS`) в
 мультиключевой `crypto.Keyring`. Клиенты в `auth.clients` несут

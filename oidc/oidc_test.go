@@ -1796,17 +1796,17 @@ func TestClientApplicationTypeAndNativeRedirects(t *testing.T) {
 	env.fake.mu.Lock()
 	env.fake.clients["native-client"] = store.Client{
 		ClientID:        "native-client",
-		RedirectURIs:    []string{"scoreomr://auth/callback", "http://127.0.0.1/cb"},
+		RedirectURIs:    []string{"myapp://auth/callback", "http://127.0.0.1/cb"},
 		ApplicationType: "native",
 	}
 	env.fake.clients["web-custom-scheme"] = store.Client{
 		ClientID:        "web-custom-scheme",
-		RedirectURIs:    []string{"scoreomr://auth/callback"},
+		RedirectURIs:    []string{"myapp://auth/callback"},
 		ApplicationType: "web",
 	}
 	env.fake.mu.Unlock()
 
-	for _, redir := range []string{"scoreomr://auth/callback", "http://127.0.0.1:54321/cb"} {
+	for _, redir := range []string{"myapp://auth/callback", "http://127.0.0.1:54321/cb"} {
 		rid, resp := env.authorizeClient(t, "native-client", redir, "openid profile email")
 		if resp.StatusCode != http.StatusFound || rid == "" {
 			t.Fatalf("native authorize (%s): status=%d loc=%q", redir, resp.StatusCode, resp.Header.Get("Location"))
@@ -1845,7 +1845,7 @@ func TestClientApplicationTypeAndNativeRedirects(t *testing.T) {
 		}
 	}
 
-	rid, resp := env.authorizeClient(t, "web-custom-scheme", "scoreomr://auth/callback", "openid")
+	rid, resp := env.authorizeClient(t, "web-custom-scheme", "myapp://auth/callback", "openid")
 	if rid != "" || (resp.StatusCode == http.StatusFound && strings.Contains(resp.Header.Get("Location"), "/login")) {
 		t.Errorf("web client unexpectedly allowed custom scheme redirect: status=%d loc=%q", resp.StatusCode, resp.Header.Get("Location"))
 	}

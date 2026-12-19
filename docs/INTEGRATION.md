@@ -1,8 +1,8 @@
-# Интеграция SSO-брокера (внешние провайдеры, сидирование, Dieza/OMR)
+# Интеграция SSO-брокера (внешние провайдеры, сидирование, RP-клиенты)
 
 Гайд по подключению внешних OAuth2/OIDC-провайдеров через `broker`,
-по сидированию федеративных идентичностей и по схеме интеграции с
-Dieza/OMR. Поведение описано по фактическому коду (`cmd/server/config.go`,
+по сидированию федеративных идентичностей и по интеграции с
+приложениями-клиентами (RP). Поведение описано по фактическому коду (`cmd/server/config.go`,
 `broker/oauth2.go`, `web/handlers.go`).
 
 ## Bootstrap и Telegram-политика
@@ -42,7 +42,7 @@ Dieza/OMR. Поведение описано по фактическому ко�
 2. **Внешние провайдеры (upstream IdP)**: их собственные домены и
    учётные данные задаются per-provider переменными `OAUTH_<ID>_*`
    (`CLIENT_ID`, `CLIENT_SECRET`, `KIND`, `ISSUER`, endpoints).
-3. **Домен RP-клиента** (например `dieza-omr`, `omr-ios`): независимое
+3. **Домен RP-клиента** (например `my-web`, `my-ios`): независимое
    приложение; его `redirect_uris`, `post_logout_redirect_uris` и
    `application_type` (`'web'` по умолчанию или `'native'` для custom
    URI scheme и RFC 8252 loopback) регистрируются в `auth.clients`, а
@@ -183,11 +183,11 @@ OAUTH_YANDEX_SCOPES=login:email,login:info
    с `ON CONFLICT (provider, subject) DO NOTHING`; `provider` задаётся
    psql-переменной `:provider`).
 
-## Схема Dieza/OMR
+## Схема интеграции RP-клиента
 
 - Клиенты RP регистрируются в таблице `auth.clients` с `application_type`:
-  `'web'` (по умолчанию, например web-клиент `dieza-omr`) или `'native'`
-  (например `omr-ios`, разрешает custom scheme `scoreomr://auth/callback`
+  `'web'` (по умолчанию, например web-клиент `my-web`) или `'native'`
+  (например `my-ios`, разрешает custom scheme `myapp://auth/callback`
   и динамические loopback-порты по RFC 8252).
 - Обмен code-to-token — без секрета (`AuthMethodNone`), PKCE S256
   обязателен (публичный клиент).
@@ -201,5 +201,6 @@ OAUTH_YANDEX_SCOPES=login:email,login:info
   (неизвестные игнорируются), удаляет параметр до передачи в OP-хендлер и,
   если активная SSO-сессия не завершила вход автоматически, перенаправляет
   браузер сразу на `/oauth/<id>/begin?request_id=...` (кроме `prompt=none`).
-- Для legacy-проверки подписи в OMR (вне этого репозитория) используется
-  `OMR_SSO_LEGACY_ISSUER`; идентичность аккаунта — `account_identity('sso', sub)`.
+- При поэтапной миграции RP, который до перехода на goauth выпускал
+  собственные токены, допускается legacy-проверка подписи на стороне RP;
+  идентичность аккаунта при этом — `account_identity('sso', sub)`.

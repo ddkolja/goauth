@@ -527,7 +527,7 @@ func TestClientAndSigningKey(t *testing.T) {
 	nativeID := uniqueEmail("native-client")
 	if _, err := testDB.pool.Exec(ctx,
 		`INSERT INTO auth.clients (client_id, redirect_uris, application_type) VALUES ($1, $2, 'native')`,
-		nativeID, []string{"scoreomr://auth/callback"}); err != nil {
+		nativeID, []string{"myapp://auth/callback"}); err != nil {
 		t.Fatalf("insert native client: %v", err)
 	}
 	nc, err := testDB.ClientByID(ctx, nativeID)

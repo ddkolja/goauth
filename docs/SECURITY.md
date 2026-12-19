@@ -150,7 +150,7 @@ Rate limiting (см. ниже), dummy-verify при отсутствии пол�
 - `OAUTH_SUBJECT_AS_SUB_PROVIDER_IDS` (`SubjectAsLocalSub`) делает `sub`
   предсказуемым для перечисленных провайдеров: subject известен
   upstream-провайдеру. Это осознанный компромисс интеграции
-  (соответствие `account_identity('sso', sub)` на стороне OMR);
+  (соответствие `account_identity('sso', sub)` на стороне RP);
   локальные аккаунты и провайдеры вне списка сохраняют случайный `sub`.
 - `OAUTH_TRUST_EMAIL_PROVIDER_IDS`: список доверенных для линковки
   провайдеров централизован на уровне goauth и fail-fast валидируется
@@ -372,7 +372,8 @@ Begin/Complete (без тикеров). Внутри OIDC-флоу (`request_id`
 
 ## 9. Политика раскрытия уязвимостей
 
-- Контакт: **erik.ivanov@gmail.com**. PGP-ключ/fingerprint: опционально
+- Контакт: адрес электронной почты владельца развёртывания (в
+  примерах — `security@example.com`). PGP-ключ/fingerprint: опционально
   (TODO до публичного релиза).
 - Подтверждение получения: в течение 3 рабочих дней.
 - Модель: скоординированное раскрытие (coordinated disclosure) —

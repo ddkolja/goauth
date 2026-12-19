@@ -388,8 +388,8 @@ func TestPGRestartPendingAuthRequest(t *testing.T) {
 }
 
 func TestPGNativeClientCustomSchemeAndClaims(t *testing.T) {
-	const nativeID = "omr-ios-test"
-	const customRedir = "scoreomr://auth/callback"
+	const nativeID = "ios-app-test"
+	const customRedir = "myapp://auth/callback"
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, os.Getenv("GOAUTH_TEST_DATABASE_URL"))
 	if err != nil {
