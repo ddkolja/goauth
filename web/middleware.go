@@ -48,6 +48,13 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 // браузеры) выполняется строгий Origin-чек против BaseURL/Host.
 func (s *Server) crossOriginProtection(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Sign in with Apple присылает callback кросс-сайтовым POST (form_post,
+		// Origin: https://appleid.apple.com). CSRF-защита этого маршрута —
+		// state в зашифрованной state-cookie (validateOAuthState).
+		if r.Method == http.MethodPost && r.URL.Path == "/oauth/apple/callback" {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if !isSafeHTTPMethod(r.Method) && len(r.Header.Values("Sec-Fetch-Site")) > 1 {
 			http.Error(w, "cross-origin request rejected", http.StatusForbidden)
 			return

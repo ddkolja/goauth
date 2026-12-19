@@ -2747,3 +2747,42 @@ func TestPasswordAuthDisabledNoAllowlistHidesForm(t *testing.T) {
 		t.Fatal("password form must be hidden when nobody is allowlisted")
 	}
 }
+
+func TestAppleCallbackPostAllowedCrossSite(t *testing.T) {
+	env := newWebEnv(t)
+	post := func(path, origin, sfs string) (*http.Response, string) {
+		req, err := http.NewRequest(http.MethodPost, env.srv.URL+path, strings.NewReader("state=x&code=y"))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if sfs != "" {
+			req.Header.Set("Sec-Fetch-Site", sfs)
+		}
+		resp, err := env.client.Do(req)
+		if err != nil {
+			t.Fatalf("post %s: %v", path, err)
+		}
+		return resp, bodyOf(t, resp)
+	}
+
+	// Apple form_post: кросс-сайтовый POST с Origin appleid.apple.com не должен
+	// резаться cross-origin middleware (защита — state-cookie в oauthCallback).
+	_, body := post("/oauth/apple/callback", "https://appleid.apple.com", "cross-site")
+	if strings.Contains(body, "cross-origin request rejected") {
+		t.Fatalf("apple form_post callback rejected by cross-origin protection")
+	}
+
+	// Остальные кросс-сайтовые POST по-прежнему отклоняются.
+	_, body = post("/oauth/google/callback", "https://evil.example", "cross-site")
+	if !strings.Contains(body, "cross-origin request rejected") {
+		t.Fatalf("cross-site POST to non-apple callback must be rejected, got: %.200s", body)
+	}
+	_, body = post("/login", "https://evil.example", "cross-site")
+	if !strings.Contains(body, "cross-origin request rejected") {
+		t.Fatalf("cross-site POST to /login must be rejected, got: %.200s", body)
+	}
+}
