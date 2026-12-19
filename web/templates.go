@@ -47,6 +47,9 @@ type pageData struct {
 	Text string
 	Next string
 
+	// data-deletion
+	ContactEmail string
+
 	// profile
 	Email            string
 	EmailVerified    bool

@@ -84,7 +84,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Один провайдер: страница выбора не нужна — сразу на его begin
-		// (providers-first, как на ветке dieza). Страница /login остаётся
+		// (providers-first). Страница /login остаётся
 		// для нескольких провайдеров и как прямой запасной вход.
 		if len(s.cfg.cfg.OAuthProviders) == 1 && !slices.Contains(p.Prompt, zitoidc.PromptNone) {
 			redirectSeeOther(w, r, "/oauth/"+url.PathEscape(s.cfg.cfg.OAuthProviders[0])+"/begin?request_id="+url.QueryEscape(rid))
@@ -473,6 +473,21 @@ func (s *Server) confirmEmailPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- password reset ----------------------------------------------------------------
+
+// dataDeletionPage — публичная страница-инструкция «Удаление данных
+// пользователей» (требование Facebook для приложений с Facebook Login).
+// Контактный адрес выводится из домена BaseURL; никаких личных данных
+// в шаблоне нет.
+func (s *Server) dataDeletionPage(w http.ResponseWriter, r *http.Request) {
+	contact := "privacy@example.com"
+	if u, err := url.Parse(s.cfg.cfg.BaseURL); err == nil && u.Hostname() != "" {
+		contact = "privacy@" + u.Hostname()
+	}
+	s.renderPage(w, http.StatusOK, "data_deletion.html", pageData{
+		Title:        "Удаление данных пользователей",
+		ContactEmail: contact,
+	})
+}
 
 func (s *Server) resetRequestPage(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, http.StatusOK, "reset_request.html", pageData{Title: "Восстановление пароля"})

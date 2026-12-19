@@ -1054,6 +1054,25 @@ func TestPublicPagesAndAssets(t *testing.T) {
 	}
 }
 
+func TestDataDeletionPage(t *testing.T) {
+	env := newWebEnv(t)
+
+	resp := env.get(t, "/data-deletion")
+	body := bodyOf(t, resp)
+	mustStatus(t, resp, http.StatusOK, "dataDeletionPage")
+	for _, want := range []string{"Удаление данных пользователей", "privacy@auth.example.com", "Facebook"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("dataDeletionPage missing %q", want)
+		}
+	}
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
+		t.Fatalf("dataDeletionPage CSP = %q", csp)
+	}
+	if xfo := resp.Header.Get("X-Frame-Options"); xfo != "DENY" {
+		t.Fatalf("dataDeletionPage X-Frame-Options = %q", xfo)
+	}
+}
+
 func TestHomeRedirect(t *testing.T) {
 	env := newWebEnv(t)
 

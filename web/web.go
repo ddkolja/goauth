@@ -287,6 +287,7 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /healthz", s.health)
 
 	// Публичные страницы.
+	mux.Handle("GET /data-deletion", sec(http.HandlerFunc(s.dataDeletionPage)))
 	mux.Handle("GET /login", formLimiter(sec(http.HandlerFunc(s.loginPage))))
 	mux.Handle("POST /login", loginSubmitLimiter(sec(http.HandlerFunc(s.loginSubmit))))
 	mux.Handle("POST /login/2fa", totpSubmitLimiter(sec(http.HandlerFunc(s.login2FA))))
