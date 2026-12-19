@@ -1060,7 +1060,7 @@ func TestDataDeletionPage(t *testing.T) {
 	resp := env.get(t, "/data-deletion")
 	body := bodyOf(t, resp)
 	mustStatus(t, resp, http.StatusOK, "dataDeletionPage")
-	for _, want := range []string{"Удаление данных пользователей", "privacy@auth.example.com", "Facebook"} {
+	for _, want := range []string{"Удаление данных пользователей", "privacy@auth.example.com", "Facebook", "https://dieza.net/privacy-policy/"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("dataDeletionPage missing %q", want)
 		}
