@@ -48,7 +48,7 @@ type pageData struct {
 	Next string
 
 	// data-deletion
-	ContactEmail string
+	ContactDomain string
 
 	// profile
 	Email            string

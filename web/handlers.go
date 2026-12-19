@@ -479,13 +479,13 @@ func (s *Server) confirmEmailPage(w http.ResponseWriter, r *http.Request) {
 // Контактный адрес выводится из домена BaseURL; никаких личных данных
 // в шаблоне нет.
 func (s *Server) dataDeletionPage(w http.ResponseWriter, r *http.Request) {
-	contact := "privacy@example.com"
+	domain := "example.com"
 	if u, err := url.Parse(s.cfg.cfg.BaseURL); err == nil && u.Hostname() != "" {
-		contact = "privacy@" + u.Hostname()
+		domain = u.Hostname()
 	}
 	s.renderPage(w, http.StatusOK, "data_deletion.html", pageData{
-		Title:        "Удаление данных пользователей",
-		ContactEmail: contact,
+		Title:         "Удаление данных пользователей",
+		ContactDomain: domain,
 	})
 }
 
