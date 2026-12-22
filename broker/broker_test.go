@@ -841,10 +841,11 @@ func TestTOTPEnrollmentAndLoginInterruption(t *testing.T) {
 	}
 }
 
-// TestTOTPUnboundChallengeAnyRequestID: локальный Login создаёт challenge
-// без привязки (requestID "") — CompleteTOTPLoginForRequest завершает его
-// с любым requestID (привязка действует только при непустом pending.requestID).
-func TestTOTPUnboundChallengeAnyRequestID(t *testing.T) {
+// TestTOTPDirectChallengeRequiresEmptyRequestID: локальный Login создаёт
+// challenge с пустым requestID — CompleteTOTPLoginForRequest обязан отклонять
+// непустой requestID (ErrTOTPInvalid) без сжигания challenge; завершение с
+// пустым requestID (CompleteTOTPLogin) проходит успешно.
+func TestTOTPDirectChallengeRequiresEmptyRequestID(t *testing.T) {
 	e := newTestEnv(t)
 	ctx := context.Background()
 	u := e.registerConfirmed(t, "unbound@example.com", "password-123")
@@ -858,11 +859,18 @@ func TestTOTPUnboundChallengeAnyRequestID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("code at: %v", err)
 	}
-	done, err := e.svc.CompleteTOTPLoginForRequest(ctx, res.TOTPChallenge, code, "req-unrelated-1")
-	if err != nil {
-		t.Fatalf("complete with unrelated request id: %v", err)
+	if _, err := e.svc.CompleteTOTPLoginForRequest(ctx, res.TOTPChallenge, code, "req-unrelated-1"); !errors.Is(err, ErrTOTPInvalid) {
+		t.Fatalf("complete direct challenge with non-empty request id: err=%v, want ErrTOTPInvalid", err)
 	}
-	if done.Status != LoginSuccess || done.SessionToken == "" {
+	if e.fake.sessionCount() != 0 {
+		t.Fatalf("mismatched request id must not create session, got %d", e.fake.sessionCount())
+	}
+	// Challenge не сожжён: прямой CompleteTOTPLogin (requestID == "") завершает вход.
+	done, err := e.svc.CompleteTOTPLogin(ctx, res.TOTPChallenge, code)
+	if err != nil {
+		t.Fatalf("complete direct challenge with empty request id: %v", err)
+	}
+	if done.Status != LoginSuccess || done.SessionToken == "" || done.OIDCRequestID != "" {
 		t.Fatalf("done: %+v", done)
 	}
 }
@@ -1140,6 +1148,62 @@ func TestFinalizeLoginAndVerifyTOTPPrimitives(t *testing.T) {
 	}
 	if res.Status != LoginSuccess || res.SessionToken == "" || res.RefreshToken == "" {
 		t.Fatalf("finalize result: %+v", res)
+	}
+}
+
+func TestFinalizeSessionReuse(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+	u := e.registerConfirmed(t, "reuse@example.com", "password-123")
+	au := authUserFromStore(u)
+	now := e.clock.Now()
+
+	origAuth := now.Add(-2 * time.Hour)
+	origExp := now.Add(6 * time.Hour)
+	res, err := e.svc.FinalizeSessionReuse(ctx, au, origAuth, origExp)
+	if err != nil {
+		t.Fatalf("FinalizeSessionReuse: %v", err)
+	}
+	if res.Status != LoginSuccess || res.SessionToken == "" || res.RefreshToken == "" || res.RefreshFamilyID == "" {
+		t.Fatalf("unexpected LoginResult: %+v", res)
+	}
+	if !res.SessionExpiry.Equal(origExp) {
+		t.Fatalf("SessionExpiry = %v, want %v", res.SessionExpiry, origExp)
+	}
+	sess, err := e.fake.SessionByTokenHash(ctx, store.HashToken(res.SessionToken))
+	if err != nil {
+		t.Fatalf("SessionByTokenHash: %v", err)
+	}
+	if !sess.AuthTime.Equal(origAuth) {
+		t.Fatalf("stored AuthTime = %v, want %v", sess.AuthTime, origAuth)
+	}
+	if !sess.ExpiresAt.Equal(origExp) {
+		t.Fatalf("stored ExpiresAt = %v, want %v", sess.ExpiresAt, origExp)
+	}
+
+	// Guards: нулевые/некорректные границы и истёкшая сессия отклоняются без создания записей.
+	sessBefore := e.fake.sessionCount()
+	for _, tc := range []struct {
+		name    string
+		auth    time.Time
+		exp     time.Time
+		wantErr error
+	}{
+		{"zero authTime", time.Time{}, now.Add(time.Hour), store.ErrInvalidInput},
+		{"zero expiresAt", now.Add(-time.Hour), time.Time{}, store.ErrInvalidInput},
+		{"expiresAt equals authTime", now.Add(time.Hour), now.Add(time.Hour), store.ErrInvalidInput},
+		{"expiresAt before authTime", now.Add(2 * time.Hour), now.Add(time.Hour), store.ErrInvalidInput},
+		{"expiresAt equals now", now.Add(-time.Hour), now, store.ErrTokenExpired},
+		{"expiresAt before now", now.Add(-2 * time.Hour), now.Add(-time.Minute), store.ErrTokenExpired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := e.svc.FinalizeSessionReuse(ctx, au, tc.auth, tc.exp); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+	if got := e.fake.sessionCount(); got != sessBefore {
+		t.Fatalf("invalid calls created sessions: got %d, want %d", got, sessBefore)
 	}
 }
 

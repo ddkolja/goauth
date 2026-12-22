@@ -104,20 +104,50 @@ func TestPendingRequestPromptAndMaxAge(t *testing.T) {
 func TestCompleteSessionLogin(t *testing.T) {
 	env := setupEnv(t, 0)
 	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	origAuth := now.Add(-2 * time.Hour)
+	origExp := now.Add(5 * time.Hour)
 
 	rid, _ := authorizeWithParams(t, env, nil)
-	res, err := env.storage.CompleteSessionLogin(ctx, rid, env.user.Sub, nil)
+	res, err := env.storage.CompleteSessionLogin(ctx, rid, env.user.Sub, origAuth, origExp, nil)
 	if err != nil {
 		t.Fatalf("CompleteSessionLogin: %v", err)
 	}
 	if res.Status != broker.LoginSuccess || res.SessionToken == "" || res.RefreshToken == "" {
 		t.Fatalf("unexpected LoginResult: %+v", res)
 	}
+	if !res.SessionExpiry.Equal(origExp) {
+		t.Fatalf("SessionExpiry = %v, want preserved %v", res.SessionExpiry, origExp)
+	}
+	sess, err := env.fake.SessionByTokenHash(ctx, store.HashToken(res.SessionToken))
+	if err != nil {
+		t.Fatalf("SessionByTokenHash: %v", err)
+	}
+	if !sess.AuthTime.Equal(origAuth) {
+		t.Fatalf("rotated session AuthTime = %v, want preserved %v", sess.AuthTime, origAuth)
+	}
+	if !sess.ExpiresAt.Equal(origExp) {
+		t.Fatalf("rotated session ExpiresAt = %v, want preserved %v", sess.ExpiresAt, origExp)
+	}
+
 	// Повторный вызов на уже завершённый pending-запрос -> ErrRequestDone.
-	if _, err := env.storage.CompleteSessionLogin(ctx, rid, env.user.Sub, nil); !errors.Is(err, ErrRequestDone) {
+	if _, err := env.storage.CompleteSessionLogin(ctx, rid, env.user.Sub, origAuth, origExp, nil); !errors.Is(err, ErrRequestDone) {
 		t.Fatalf("repeat CompleteSessionLogin err=%v, want ErrRequestDone", err)
 	}
+
 	code := env.callbackCode(t, rid)
+	// Проверяем, что строка auth.oauth_codes удовлетворяет DB CHECK ck_oauth_codes_ttl_60s
+	// даже при старом SSO AuthTime (2 часа назад).
+	env.fake.mu.Lock()
+	savedCode, ok := env.fake.codes[tokenHashHex(code)]
+	env.fake.mu.Unlock()
+	if !ok {
+		t.Fatalf("auth code not found in store before exchange")
+	}
+	if !savedCode.ExpiresAt.After(savedCode.AuthTime) || savedCode.ExpiresAt.After(savedCode.AuthTime.Add(maxCodeTTL)) {
+		t.Fatalf("oauth_codes violates ck_oauth_codes_ttl_60s: auth_time=%v expires_at=%v", savedCode.AuthTime, savedCode.ExpiresAt)
+	}
+
 	status, tr := env.exchangeCode(t, code, testVerifier)
 	if status != http.StatusOK || tr.IDToken == "" {
 		t.Fatalf("exchange: status=%d tr=%+v", status, tr)
@@ -127,23 +157,70 @@ func TestCompleteSessionLogin(t *testing.T) {
 	if sub, _ := idt.Claims["sub"].(string); sub != env.user.Sub {
 		t.Fatalf("id_token sub=%q, want %q", sub, env.user.Sub)
 	}
+	if gotAuthTime, ok := idt.Claims["auth_time"].(float64); !ok || int64(gotAuthTime) != origAuth.Unix() {
+		t.Fatalf("id_token auth_time=%v (ok=%v), want %d", idt.Claims["auth_time"], ok, origAuth.Unix())
+	}
 	if amr := claimList(idt.Claims, "amr"); len(amr) != 0 {
 		t.Fatalf("id_token amr=%v, want absent", amr)
 	}
+
+	// После refresh-гранта auth_time также остаётся исходным.
+	refStatus, refTR := env.refreshGrant(t, tr.RefreshToken)
+	if refStatus != http.StatusOK || refTR.IDToken == "" {
+		t.Fatalf("refresh: status=%d tr=%+v", refStatus, refTR)
+	}
+	refIDT := parseJWT(t, refTR.IDToken)
+	if gotAuthTime, ok := refIDT.Claims["auth_time"].(float64); !ok || int64(gotAuthTime) != origAuth.Unix() {
+		t.Fatalf("refreshed id_token auth_time=%v (ok=%v), want %d", refIDT.Claims["auth_time"], ok, origAuth.Unix())
+	}
+
 	// Неизвестный requestID -> ErrRequestNotFound.
-	if _, err := env.storage.CompleteSessionLogin(ctx, "no-such-rid", env.user.Sub, nil); !errors.Is(err, ErrRequestNotFound) {
+	if _, err := env.storage.CompleteSessionLogin(ctx, "no-such-rid", env.user.Sub, origAuth, origExp, nil); !errors.Is(err, ErrRequestNotFound) {
 		t.Fatalf("unknown rid err=%v, want ErrRequestNotFound", err)
 	}
 	// Удалённый пользователь -> store.ErrNotFound, запрос остаётся незавершённым.
 	ridDel, _ := authorizeWithParams(t, env, nil)
-	now := time.Now()
-	delUser := env.fake.addUserDirect(store.User{Sub: "deleted-sub", DeletedAt: &now})
-	if _, err := env.storage.CompleteSessionLogin(ctx, ridDel, delUser.Sub, nil); !errors.Is(err, store.ErrNotFound) {
+	delAt := time.Now()
+	delUser := env.fake.addUserDirect(store.User{Sub: "deleted-sub", DeletedAt: &delAt})
+	if _, err := env.storage.CompleteSessionLogin(ctx, ridDel, delUser.Sub, origAuth, origExp, nil); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("deleted user err=%v, want store.ErrNotFound", err)
 	}
 	st, err := env.storage.pendingState(ctx, ridDel)
 	if err != nil || st.Done() {
 		t.Fatalf("pending request must remain open after deleted user error: err=%v done=%v", err, st.Done())
+	}
+}
+
+func TestCompleteSessionLoginInvalidWindowGuards(t *testing.T) {
+	env := setupEnv(t, 0)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	rid, _ := authorizeWithParams(t, env, nil)
+	for _, tc := range []struct {
+		name    string
+		auth    time.Time
+		exp     time.Time
+		wantErr error
+	}{
+		{"zero authTime", time.Time{}, now.Add(time.Hour), store.ErrInvalidInput},
+		{"zero expiresAt", now.Add(-time.Hour), time.Time{}, store.ErrInvalidInput},
+		{"expiresAt equals authTime", now.Add(time.Hour), now.Add(time.Hour), store.ErrInvalidInput},
+		{"expiresAt before authTime", now.Add(2 * time.Hour), now.Add(time.Hour), store.ErrInvalidInput},
+		{"expired session", now.Add(-2 * time.Hour), now.Add(-time.Minute), store.ErrTokenExpired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := env.storage.CompleteSessionLogin(ctx, rid, env.user.Sub, tc.auth, tc.exp, nil); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+	st, err := env.storage.pendingState(ctx, rid)
+	if err != nil || st.Done() {
+		t.Fatalf("pending request must remain open after invalid window guards: err=%v done=%v", err, st.Done())
+	}
+	if env.fake.sessionCount() != 0 || env.fake.refreshTokenCount() != 0 {
+		t.Fatalf("invalid window must not create session/refresh: sessions=%d refresh=%d", env.fake.sessionCount(), env.fake.refreshTokenCount())
 	}
 }
 

@@ -1778,6 +1778,28 @@ func TestIDTokenEmailScopeFilteringAndAccessTokenScope(t *testing.T) {
 		if got["scope"] != "openid profile email" {
 			t.Fatalf("scope claim = %v, want %q", got["scope"], "openid profile email")
 		}
+		dupReq := &refreshTokenRequest{scopes: []string{"", "openid", "openid", "email", "", "openid", "profile", "email"}}
+		got, err = env.storage.GetPrivateClaimsFromRequest(ctx, dupReq, nil)
+		if err != nil {
+			t.Fatalf("GetPrivateClaimsFromRequest (dedup): %v", err)
+		}
+		if got["scope"] != "openid email profile" {
+			t.Fatalf("dedup scope claim = %v, want %q", got["scope"], "openid email profile")
+		}
+		onlyEmptyReq := &refreshTokenRequest{scopes: []string{"", ""}}
+		got, err = env.storage.GetPrivateClaimsFromRequest(ctx, onlyEmptyReq, nil)
+		if err != nil || got != nil {
+			t.Fatalf("only empty scopes: got=%v err=%v, want nil, nil", got, err)
+		}
+	})
+
+	t.Run("duplicate-requested-scopes-deduplicated-in-access-token", func(t *testing.T) {
+		env := setupEnv(t, 0)
+		tr := env.fullFlow(t, "openid openid email")
+		at := parseJWT(t, tr.AccessToken)
+		if got := claimStr(at.Claims, "scope"); got != "openid email" {
+			t.Errorf("access scope = %q, want %q", got, "openid email")
+		}
 	})
 }
 
