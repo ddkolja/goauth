@@ -703,6 +703,129 @@ func TestLoadConfigMailerFailFast(t *testing.T) {
 	}
 }
 
+func TestLoadConfigMailerLogRejectsSMTPVars(t *testing.T) {
+	const (
+		userSentinel = "SMTP_SECRET_USER_DO_NOT_LOG"
+		passSentinel = "SMTP_SECRET_PASS_DO_NOT_LOG"
+	)
+
+	cases := []struct {
+		name     string
+		mailer   string // "" означает MAILER не задан
+		smtpEnv  map[string]string
+		wantVars []string
+	}{
+		{
+			name:     "unset MAILER with SMTP_HOST only",
+			smtpEnv:  map[string]string{"SMTP_HOST": "smtp.example.com"},
+			wantVars: []string{"SMTP_HOST"},
+		},
+		{
+			name:     "unset MAILER with SMTP_PORT only",
+			smtpEnv:  map[string]string{"SMTP_PORT": "587"},
+			wantVars: []string{"SMTP_PORT"},
+		},
+		{
+			name:     "unset MAILER with SMTP_FROM only",
+			smtpEnv:  map[string]string{"SMTP_FROM": "noreply@example.com"},
+			wantVars: []string{"SMTP_FROM"},
+		},
+		{
+			name:     "unset MAILER with SMTP_USER only",
+			smtpEnv:  map[string]string{"SMTP_USER": userSentinel},
+			wantVars: []string{"SMTP_USER"},
+		},
+		{
+			name:     "unset MAILER with SMTP_PASS only",
+			smtpEnv:  map[string]string{"SMTP_PASS": passSentinel},
+			wantVars: []string{"SMTP_PASS"},
+		},
+		{
+			name:     "unset MAILER with whitespace SMTP_PASS",
+			smtpEnv:  map[string]string{"SMTP_PASS": " "},
+			wantVars: []string{"SMTP_PASS"},
+		},
+		{
+			name:     "unset MAILER with SMTP_TLS_MODE only",
+			smtpEnv:  map[string]string{"SMTP_TLS_MODE": "smtps"},
+			wantVars: []string{"SMTP_TLS_MODE"},
+		},
+		{
+			name: "unset MAILER with full SMTP config",
+			smtpEnv: map[string]string{
+				"SMTP_HOST":     "smtp.example.com",
+				"SMTP_PORT":     "465",
+				"SMTP_FROM":     "noreply@example.com",
+				"SMTP_USER":     userSentinel,
+				"SMTP_PASS":     passSentinel,
+				"SMTP_TLS_MODE": "smtps",
+			},
+			wantVars: []string{"SMTP_HOST", "SMTP_PORT", "SMTP_FROM", "SMTP_USER", "SMTP_PASS", "SMTP_TLS_MODE"},
+		},
+		{
+			name:     "explicit MAILER=log with partial SMTP vars",
+			mailer:   "log",
+			smtpEnv:  map[string]string{"SMTP_HOST": "smtp.example.com", "SMTP_USER": userSentinel},
+			wantVars: []string{"SMTP_HOST", "SMTP_USER"},
+		},
+		{
+			name:   "explicit uppercase MAILER=LOG with full SMTP config",
+			mailer: " LOG ",
+			smtpEnv: map[string]string{
+				"SMTP_HOST":     "smtp.example.com",
+				"SMTP_PORT":     "587",
+				"SMTP_FROM":     "noreply@example.com",
+				"SMTP_USER":     userSentinel,
+				"SMTP_PASS":     passSentinel,
+				"SMTP_TLS_MODE": "starttls",
+			},
+			wantVars: []string{"SMTP_HOST", "SMTP_PORT", "SMTP_FROM", "SMTP_USER", "SMTP_PASS", "SMTP_TLS_MODE"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := validEnv()
+			if tc.mailer != "" {
+				env["MAILER"] = tc.mailer
+			}
+			for k, v := range tc.smtpEnv {
+				env[k] = v
+			}
+			_, err := loadConfig(envMap(env))
+			if err == nil {
+				t.Fatal("expected fail-fast error when SMTP_* is set with MAILER=log")
+			}
+			msg := err.Error()
+			for _, sub := range append([]string{"MAILER=log", "MAILER=smtp", "SMTP_*"}, tc.wantVars...) {
+				if !strings.Contains(msg, sub) {
+					t.Errorf("err = %q, want substring %q", msg, sub)
+				}
+			}
+			if strings.Contains(msg, userSentinel) || strings.Contains(msg, passSentinel) {
+				t.Fatalf("error leaked SMTP credentials: %v", err)
+			}
+		})
+	}
+
+	t.Run("whitespace non-password SMTP vars allowed with MAILER=log", func(t *testing.T) {
+		env := validEnv()
+		env["MAILER"] = "log"
+		env["SMTP_HOST"] = "   "
+		env["SMTP_PORT"] = "\t"
+		env["SMTP_FROM"] = " "
+		env["SMTP_USER"] = " "
+		env["SMTP_TLS_MODE"] = " "
+		cfg, err := loadConfig(envMap(env))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Mailer.Kind != "log" {
+			t.Fatalf("Mailer.Kind = %q, want log", cfg.Mailer.Kind)
+		}
+	})
+}
+
 func TestProviderIDPrefix(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"google", "GOOGLE"},
