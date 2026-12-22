@@ -44,19 +44,49 @@ go test -count=1 ./...        # все unit-пакеты
 - `cmd/server`: unit-тесты loadConfig (обязательные переменные,
   дефолты, hex/base64 master-key, невалидные значения, fail-fast).
 - `store/postgres`: `TestMappersCompile` проверяет компиляцию всех
-  XML-мапперов и резолв 53 statement ID; `TestMapErr` /
+  XML-мапперов и резолв 54 statement ID (включая
+  `federatedIdentitiesByUser`); `TestMapErr` /
   `TestInstanceConfigUniqueDriver` покрывают маппинг ошибок PostgreSQL.
 - Пост-аудит unit-покрытие: `oidc/cleanup_test.go` (троттлинг ленивой
   очистки `maybeCleanupRuntime`), `oidc/oidc_test.go` (`TestAuthCodeGraceWindowAndConcurrentSubmit`,
   `TestRevokeTokenRawRefreshClientCheck`, валидация `EnvelopeKeyring`),
   `broker/oauth2_test.go` (JWKS RSA >= 2048 бит, `azp` при multi-`aud`,
   `iss` при `OIDC=true`, `HTTPClient`).
-- Базовый замер coverage (`go test -cover -count=1 ./...`, без тегов):
+- Наборы тестов `f03c2b0` и последующего раунда фиксов:
+  - `web/web_test.go`: CSRF на `http.CrossOriginProtection` (в т.ч.
+    Chromium POST с `Referrer-Policy: no-referrer`), разделение rate
+    limits (`perFormIP`/`perLoginIP`/`perTOTPIP`) и срабатывание TOTP
+    lockout в БД до IP-429, SSO session reuse с сохранением исходных
+    `auth_time`/`expires_at` и соблюдением `max_age`, условная очистка
+    cookie на `/end_session`, очистка устаревшей `goauth-totp-challenge`
+    при парольном OIDC 2FA, allowlist `idp_hint`, self-service привязка
+    `/profile/oauth/{provider}/link`, провайдер-специфичный flash при
+    `ErrOAuthEmailRequired`.
+  - `oidc/sso_session_test.go`, `oidc/keys_rotation_test.go`,
+    `oidc/oidc_test.go`: SSO reuse (`CompleteSessionLogin`) с сохранением
+    `auth_time`/`expires_at`, рестарт-устойчивый OIDC 2FA
+    (`password_user_sub` в `auth.oidc_runtime_states`),
+    `APP_MASTER_KEY_PREVIOUS` и fail-fast `EnsureSigningKey` при старте,
+    `application_type` нативных клиентов (custom URI schemes и RFC 8252
+    loopback), фильтрация `email` в `id_token` и дедупликация claim
+    `"scope"` в access JWT.
+  - `broker/oauth2_test.go`, `broker/broker_test.go`: пресеты
+    Google/GitHub/Telegram OIDC (смешанный JWKS с отбором RSA-ключей),
+    self-service привязка и защита от смешивания login/link state-cookie,
+    строгая привязка `requestID` в `CompleteTOTPLoginForRequest`.
+  - `cmd/server/config_test.go`, `cmd/server/mailer_smtp_test.go`:
+    пресеты Google/GitHub/Telegram OIDC и OIDC Discovery,
+    `APP_MASTER_KEY_PREVIOUS`, `MAILER=smtp` (STARTTLS/SMTPS, защита от
+    CR/LF header injection, заголовки RFC 5322 `Date` и `Message-ID`,
+    fail-fast при заданных `SMTP_*` с `MAILER=log`/пустым `MAILER`).
+- Исторический базовый замер coverage этапа D1b
+  (`go test -cover -count=1 ./...`, без тегов; снят до наборов `f03c2b0`
+  и последующих фиксов — актуальный процент после них не пересчитывался):
   `internal/crypto` 96.3%, `internal/totp` 95.8%, `internal/ratelimit`
   94.3%, `broker` 81.9%, `oidc` 79.4%, `web` 88.8%, `cmd/server` 62.9%;
   `store` — 0.0% (только интерфейсы/модели), `store/postgres` — 6.5%
   (реализация почти целиком под тегом `integration`). Все пакеты
-  `internal/` превышают 94%.
+  `internal/` на базовом замере превышали 94%.
 
 ## Интеграционные тесты (тег `integration`)
 
