@@ -1059,9 +1059,15 @@ func TestE2ESSOBrokerFlow(t *testing.T) {
 		if idc["nonce"] != "e2e-nonce" {
 			t.Fatalf("id_token nonce = %v, want e2e-nonce", idc["nonce"])
 		}
-		// В code-flow zitadel удаляет userinfo-scopes из id_token
-		// (removeUserinfoScopes в op/token.go), email там не попадает —
-		// проверяем email через userinfo-эндпоинт поверх access-токена.
+		if withEmail {
+			if idc["email"] != "sso-user@example.com" {
+				t.Fatalf("id_token email = %v, want sso-user@example.com", idc["email"])
+			}
+			if idc["email_verified"] != true {
+				t.Fatalf("id_token email_verified = %v, want true", idc["email_verified"])
+			}
+		}
+		// Также проверяем /userinfo поверх access-токена.
 		uiReq, _ := http.NewRequest(http.MethodGet, e.srvURL+e.endp["userinfo"], nil)
 		uiReq.Header.Set("Authorization", "Bearer "+access)
 		for name, val := range e.cookies {

@@ -782,11 +782,15 @@ func (s *Storage) SaveAuthCode(ctx context.Context, id string, code string) erro
 
 	now := s.cfg.now()
 	expiresAt := now.Add(s.cfg.codeTTL)
-	if maxExp := authTime.Add(maxCodeTTL); expiresAt.After(maxExp) {
-		expiresAt = maxExp
-	}
-	if !expiresAt.After(now) {
-		return fmt.Errorf("%w: auth code window expired", ErrRequestNotFound)
+	// В auth.oauth_codes действует CHECK: expires_at > auth_time AND
+	// expires_at <= auth_time + 60s. При свежем логине authTime ≈ now; при SSO
+	// session reuse authTime отражает исходное время аутентификации сессии
+	// (может быть часами раньше), поэтому в колонку oauth_codes.auth_time пишем
+	// now, если authTime выходит за окно maxCodeTTL. При этом st.authTime (для
+	// id_token auth_time и refreshMeta) сохраняет исходное время аутентификации.
+	codeAuthTime := authTime
+	if codeAuthTime.IsZero() || !expiresAt.After(codeAuthTime) || expiresAt.After(codeAuthTime.Add(maxCodeTTL)) {
+		codeAuthTime = now
 	}
 	codeHash := store.HashToken(code)
 	if err := s.cfg.cfg.Ephemeral.SaveAuthCode(ctx, store.NewAuthCode{
@@ -798,7 +802,7 @@ func (s *Storage) SaveAuthCode(ctx context.Context, id string, code string) erro
 		CodeChallengeMethod: strPtrOrNil(string(st.req.CodeChallengeMethod)),
 		Nonce:               strPtrOrNil(st.req.Nonce),
 		Scope:               strings.Join(st.req.Scopes, " "),
-		AuthTime:            authTime,
+		AuthTime:            codeAuthTime,
 		ExpiresAt:           expiresAt,
 		FamilyID:            familyID,
 	}); err != nil {
@@ -1275,16 +1279,32 @@ func (s *Storage) GetPrivateClaimsFromScopes(ctx context.Context, userID, client
 // GetPrivateClaimsFromRequest возвращает клейм scope по RFC 9068 §2.2
 // для access-токенов (zitadel вызывает этот метод только в CreateJWT).
 // Читаем request.GetScopes() напрямую, т. к. из restrictedScopes
-// библиотека предварительно вырезает openid/email/profile.
+// библиотека предварительно вырезает openid/email/profile; дубликаты
+// дедуплицируем с сохранением порядка, пустые элементы пропускаем.
 func (s *Storage) GetPrivateClaimsFromRequest(ctx context.Context, request op.TokenRequest, restrictedScopes []string) (map[string]any, error) {
 	if request == nil {
 		return nil, nil
 	}
-	joined := strings.Join(request.GetScopes(), " ")
-	if joined == "" {
+	raw := request.GetScopes()
+	if len(raw) == 0 {
 		return nil, nil
 	}
-	return map[string]any{"scope": joined}, nil
+	seen := make(map[string]struct{}, len(raw))
+	scopes := make([]string, 0, len(raw))
+	for _, sc := range raw {
+		if sc == "" {
+			continue
+		}
+		if _, dup := seen[sc]; dup {
+			continue
+		}
+		seen[sc] = struct{}{}
+		scopes = append(scopes, sc)
+	}
+	if len(scopes) == 0 {
+		return nil, nil
+	}
+	return map[string]any{"scope": strings.Join(scopes, " ")}, nil
 }
 
 // GetKeyByIDAndClientID — private_key_jwt не поддержан (AuthMethodPost/

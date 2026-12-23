@@ -7,6 +7,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -1054,25 +1055,6 @@ func TestPublicPagesAndAssets(t *testing.T) {
 	}
 }
 
-func TestDataDeletionPage(t *testing.T) {
-	env := newWebEnv(t)
-
-	resp := env.get(t, "/data-deletion")
-	body := bodyOf(t, resp)
-	mustStatus(t, resp, http.StatusOK, "dataDeletionPage")
-	for _, want := range []string{"Удаление данных пользователей", "privacy&#64;auth.example.com", "Facebook", "https://dieza.net/privacy-policy/"} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("dataDeletionPage missing %q", want)
-		}
-	}
-	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
-		t.Fatalf("dataDeletionPage CSP = %q", csp)
-	}
-	if xfo := resp.Header.Get("X-Frame-Options"); xfo != "DENY" {
-		t.Fatalf("dataDeletionPage X-Frame-Options = %q", xfo)
-	}
-}
-
 func TestHomeRedirect(t *testing.T) {
 	env := newWebEnv(t)
 
@@ -1790,6 +1772,99 @@ func TestSSOReusePromptLoginMaxAgeAndPromptNone(t *testing.T) {
 		mustStatus(t, rReuse, http.StatusSeeOther, "fresh max_age reuses session")
 		if !strings.HasPrefix(rReuse.Header.Get("Location"), "/authorize/callback?id="+ridFresh) {
 			t.Fatalf("unexpected location: %q", rReuse.Header.Get("Location"))
+		}
+	})
+
+	t.Run("silent SSO reuse preserves AuthTime and ExpiresAt and does not bypass subsequent max_age", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		origAuth := now.Add(-10 * time.Minute)
+		origExp := now.Add(2 * time.Hour)
+		env := newWebEnvWebOpt(t, func(bcfg *broker.Config) {
+			bcfg.Now = func() time.Time { return now }
+		}, func(cfg *Config) {
+			cfg.Now = func() time.Time { return now }
+		})
+		env.registerAndConfirm(t)
+		user := env.userByEmail(t)
+		_, err := env.fake.CreateSession(context.Background(), store.NewSession{
+			TokenHash: store.HashToken("aged-sso-sess"), Sub: user.Sub,
+			AuthTime: origAuth, ExpiresAt: origExp,
+		})
+		if err != nil {
+			t.Fatalf("create session: %v", err)
+		}
+		u, _ := url.Parse(env.srv.URL)
+		env.client.Jar.SetCookies(u, []*http.Cookie{newSessionCookie("aged-sso-sess", origExp)})
+
+		// 1) Silent SSO with max_age=3600 reuses session and rotates token.
+		rid1, rAuth1 := authorizeStartRequest(t, env, url.Values{"max_age": {"3600"}})
+		_ = bodyOf(t, rAuth1)
+		rLogin1 := env.get(t, "/login?request_id="+url.QueryEscape(rid1))
+		_ = bodyOf(t, rLogin1)
+		mustStatus(t, rLogin1, http.StatusSeeOther, "sso reuse")
+		cbLoc := rLogin1.Header.Get("Location")
+		if !strings.HasPrefix(cbLoc, "/authorize/callback?id="+rid1) {
+			t.Fatalf("unexpected callback loc: %q", cbLoc)
+		}
+
+		rotatedTok := sessionCookieValueFromJar(t, env)
+		if rotatedTok == "" || rotatedTok == "aged-sso-sess" {
+			t.Fatalf("session token not rotated: %q", rotatedTok)
+		}
+		if !env.toucher.revoked[string(store.HashToken("aged-sso-sess"))] {
+			t.Fatalf("old session not revoked on SSO reuse")
+		}
+		rotSess, err := env.fake.SessionByTokenHash(context.Background(), store.HashToken(rotatedTok))
+		if err != nil {
+			t.Fatalf("rotated session lookup: %v", err)
+		}
+		if !rotSess.AuthTime.Equal(origAuth) {
+			t.Fatalf("rotated session AuthTime = %v, want preserved %v", rotSess.AuthTime, origAuth)
+		}
+		if !rotSess.ExpiresAt.Equal(origExp) {
+			t.Fatalf("rotated session ExpiresAt = %v, want preserved %v", rotSess.ExpiresAt, origExp)
+		}
+
+		// 2) Exchange code and assert id_token auth_time equals original AuthTime.
+		cbResp := env.get(t, cbLoc)
+		_ = bodyOf(t, cbResp)
+		if cbResp.StatusCode != http.StatusFound {
+			t.Fatalf("op callback status = %d", cbResp.StatusCode)
+		}
+		cbURL, err := url.Parse(cbResp.Header.Get("Location"))
+		if err != nil {
+			t.Fatalf("parse callback url: %v", err)
+		}
+		st, tok := exchangeWebCode(t, env, cbURL.Query().Get("code"))
+		if st != http.StatusOK {
+			t.Fatalf("token exchange: status=%d tok=%v", st, tok)
+		}
+		idTok, _ := tok["id_token"].(string)
+		claims := jwtPayloadClaims(t, idTok)
+		if gotAuth, ok := claims["auth_time"].(float64); !ok || int64(gotAuth) != origAuth.Unix() {
+			t.Fatalf("id_token auth_time = %v (ok=%v), want %d", claims["auth_time"], ok, origAuth.Unix())
+		}
+
+		// 3) Subsequent request with smaller max_age=60 must NOT bypass max_age:
+		// without prompt=none -> renders login form; with prompt=none -> login_required.
+		rid2, rAuth2 := authorizeStartRequest(t, env, url.Values{"max_age": {"60"}})
+		_ = bodyOf(t, rAuth2)
+		rForm := env.get(t, "/login?request_id="+url.QueryEscape(rid2))
+		bodyForm := bodyOf(t, rForm)
+		mustStatus(t, rForm, http.StatusOK, "subsequent max_age=60 shows login form")
+		if !strings.Contains(bodyForm, `name="password"`) {
+			t.Fatalf("expected login form after silent SSO with smaller max_age")
+		}
+
+		rid3, rAuth3 := authorizeStartRequest(t, env, url.Values{"prompt": {"none"}, "max_age": {"60"}})
+		_ = bodyOf(t, rAuth3)
+		if rid3 == "" {
+			t.Fatalf("expected rid for prompt=none+max_age=60")
+		}
+		rNone := env.get(t, "/login?request_id="+url.QueryEscape(rid3))
+		_ = bodyOf(t, rNone)
+		if rNone.StatusCode != http.StatusFound || !strings.Contains(rNone.Header.Get("Location"), "error=login_required") {
+			t.Fatalf("subsequent prompt=none+max_age=60: status=%d loc=%q, want 302 error=login_required", rNone.StatusCode, rNone.Header.Get("Location"))
 		}
 	})
 
@@ -2625,6 +2700,182 @@ func TestCSPAllowsCrossOriginRedirectsAfterFormPost(t *testing.T) {
 	})
 }
 
+func jwtPayloadClaims(t *testing.T, jwt string) map[string]any {
+	t.Helper()
+	parts := strings.Split(jwt, ".")
+	if len(parts) != 3 {
+		t.Fatalf("invalid jwt parts=%d", len(parts))
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode jwt payload: %v", err)
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		t.Fatalf("unmarshal jwt payload: %v", err)
+	}
+	return claims
+}
+
+func TestStaleTOTPChallengeCookieDoesNotBreakOrHijackOIDC2FA(t *testing.T) {
+	enrollUserTOTP := func(t *testing.T, env *webEnv) string {
+		t.Helper()
+		env.registerAndConfirm(t)
+		user := env.userByEmail(t)
+		enr, err := env.broker.BeginTOTPEnrollment(context.Background(), user.Sub)
+		if err != nil {
+			t.Fatalf("begin totp: %v", err)
+		}
+		code0, err := totp.CodeAt(enr.Secret, totp.Timestep(time.Now()))
+		if err != nil {
+			t.Fatalf("code0: %v", err)
+		}
+		if _, err := env.broker.ConfirmTOTPEnrollment(context.Background(), user.Sub, code0); err != nil {
+			t.Fatalf("confirm totp: %v", err)
+		}
+		return enr.Secret
+	}
+
+	t.Run("stale federated challenge from REQ0 does not break password OIDC 2FA for REQ1", func(t *testing.T) {
+		up := newFakeUpstream(t)
+		up.mu.Lock()
+		up.email = wEmail
+		up.mu.Unlock()
+		env := newFedEnv(t, up)
+		secret := enrollUserTOTP(t, env)
+
+		// 1) Abandoned federated OIDC flow for REQ0 leaves goauth-totp-challenge in browser jar.
+		req0 := pendingRequestID(t, env)
+		authURL := beginFed(t, env, req0)
+		up.setNonceFromAuthURL(t, authURL)
+		rFed := callbackFed(t, env, stateFromAuthURL(t, authURL))
+		_ = bodyOf(t, rFed)
+		mustStatus(t, rFed, http.StatusOK, "federated REQ0 totp challenge")
+
+		// 2) Start new password OIDC flow for REQ1 -> POST /login must clear stale challenge cookie.
+		req1 := pendingRequestID(t, env)
+		rPass := env.postForm(t, "/login", url.Values{
+			"request_id": {req1}, "email": {wEmail}, "password": {wPassword},
+		})
+		_ = bodyOf(t, rPass)
+		mustStatus(t, rPass, http.StatusOK, "password REQ1 totp challenge")
+
+		cleared := false
+		for _, c := range rPass.Cookies() {
+			if c.Name == totpChallengeCookieName && c.Value == "" && c.MaxAge < 0 && c.Path == "/login" && c.Secure && c.HttpOnly {
+				cleared = true
+			}
+		}
+		if !cleared {
+			t.Fatalf("POST /login password-OIDC TOTP did not clear stale %s cookie: %v", totpChallengeCookieName, rPass.Cookies())
+		}
+
+		// 3) Submit 2FA for REQ1 -> completes via Storage.TOTPLogin (not hijacked/broken by REQ0 cookie).
+		code1, err := totp.CodeAt(secret, totp.Timestep(time.Now())+1)
+		if err != nil {
+			t.Fatalf("code1: %v", err)
+		}
+		r2FA := env.postForm(t, "/login/2fa", url.Values{"request_id": {req1}, "code": {code1}})
+		_ = bodyOf(t, r2FA)
+		mustStatus(t, r2FA, http.StatusSeeOther, "password OIDC 2FA for REQ1")
+		loc := r2FA.Header.Get("Location")
+		if !strings.HasPrefix(loc, "/authorize/callback?id="+req1) {
+			t.Fatalf("Location = %q, want /authorize/callback?id=%s", loc, req1)
+		}
+	})
+
+	t.Run("stale direct-login challenge cannot complete OIDC 2FA for REQ1", func(t *testing.T) {
+		env := newWebEnv(t)
+		secret := enrollUserTOTP(t, env)
+
+		// 1) Direct login starts 2FA challenge (p.requestID == "") and sets goauth-totp-challenge.
+		rDirect := env.postForm(t, "/login", url.Values{"email": {wEmail}, "password": {wPassword}})
+		_ = bodyOf(t, rDirect)
+		mustStatus(t, rDirect, http.StatusOK, "direct login totp challenge")
+
+		// 2) Create pending OIDC REQ1 and try to complete it directly using the stale direct-login cookie.
+		req1 := pendingRequestID(t, env)
+		code1, err := totp.CodeAt(secret, totp.Timestep(time.Now())+1)
+		if err != nil {
+			t.Fatalf("code1: %v", err)
+		}
+		rHijack := env.postForm(t, "/login/2fa", url.Values{"request_id": {req1}, "code": {code1}})
+		_ = bodyOf(t, rHijack)
+		mustStatus(t, rHijack, http.StatusUnauthorized, "direct challenge rejected for OIDC REQ1")
+		if env.fake.sessionCount() != 0 {
+			t.Fatalf("rejected direct challenge must not create session, got %d", env.fake.sessionCount())
+		}
+
+		// 3) Direct-login challenge was not burned and still completes direct /login/2fa (no request_id).
+		rCompleteDirect := env.postForm(t, "/login/2fa", url.Values{"code": {code1}})
+		_ = bodyOf(t, rCompleteDirect)
+		mustStatus(t, rCompleteDirect, http.StatusSeeOther, "direct 2fa still succeeds")
+		if loc := rCompleteDirect.Header.Get("Location"); loc != "/profile" {
+			t.Fatalf("direct 2fa loc = %q, want /profile", loc)
+		}
+	})
+}
+
+func TestOAuthEmailRequiredFlashByProvider(t *testing.T) {
+	for _, tc := range []struct {
+		provider   string
+		wantSubstr string
+		forbid     string
+	}{
+		{
+			provider:   "telegram",
+			wantSubstr: "Аккаунт Telegram не привязан. Войдите по email или через Google/GitHub и привяжите Telegram в профиле.",
+		},
+		{
+			provider:   "github",
+			wantSubstr: "Аккаунт GitHub не вернул подтверждённый email и не привязан. Войдите по email или через другого провайдера и привяжите GitHub в профиле.",
+			forbid:     "Telegram",
+		},
+		{
+			provider:   "yandex",
+			wantSubstr: "Аккаунт yandex не вернул подтверждённый email и не привязан. Войдите по email или через другого провайдера и привяжите yandex в профиле.",
+			forbid:     "Telegram",
+		},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			sb := &stubOAuthCallbackBroker{
+				handleCallback: func(context.Context, string, string, string, string) (broker.LoginResult, error) {
+					return broker.LoginResult{}, broker.ErrOAuthEmailRequired
+				},
+			}
+			env := newWebEnvWebOpt(t, nil, func(cfg *Config) { cfg.Broker = sb })
+			resp := env.get(t, "/oauth/"+tc.provider+"/callback?code=c&state=s")
+			body := bodyOf(t, resp)
+			mustStatus(t, resp, http.StatusForbidden, tc.provider+" email required")
+			if !strings.Contains(body, tc.wantSubstr) {
+				t.Fatalf("body missing %q:\n%s", tc.wantSubstr, body)
+			}
+			if tc.forbid != "" && strings.Contains(body, tc.forbid) {
+				t.Fatalf("body unexpectedly contains %q:\n%s", tc.forbid, body)
+			}
+		})
+	}
+}
+
+func TestDataDeletionPage(t *testing.T) {
+	env := newWebEnv(t)
+
+	resp := env.get(t, "/data-deletion")
+	body := bodyOf(t, resp)
+	mustStatus(t, resp, http.StatusOK, "dataDeletionPage")
+	for _, want := range []string{"Удаление данных пользователей", "privacy&#64;auth.example.com", "Facebook", "https://dieza.net/privacy-policy/"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("dataDeletionPage missing %q", want)
+		}
+	}
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
+		t.Fatalf("dataDeletionPage CSP = %q", csp)
+	}
+	if xfo := resp.Header.Get("X-Frame-Options"); xfo != "DENY" {
+		t.Fatalf("dataDeletionPage X-Frame-Options = %q", xfo)
+	}
+}
+
 // Один провайдер: /login?request_id=... редиректит сразу на его begin
 // (страницы выбора нет); прямой /login без request_id остаётся страницей,
 // а с двумя провайдерами страница выбора сохраняется.
@@ -2705,7 +2956,6 @@ func TestPasswordAuthDisabledAllowlist(t *testing.T) {
 		t.Fatalf("login page must keep password form and hide register/reset links")
 	}
 }
-
 func TestSignupPageOAuthOnlyGoogle(t *testing.T) {
 	env := newWebEnvWebOpt(t, nil, func(c *Config) {
 		c.PasswordAuthDisabled = true
@@ -2738,7 +2988,6 @@ func TestSignupPageOAuthOnlyGoogle(t *testing.T) {
 		}
 	}
 }
-
 func TestPasswordAuthDisabledNoAllowlistHidesForm(t *testing.T) {
 	env := newWebEnvWebOpt(t, nil, func(c *Config) { c.PasswordAuthDisabled = true })
 	resp := env.get(t, "/login")
@@ -2747,7 +2996,6 @@ func TestPasswordAuthDisabledNoAllowlistHidesForm(t *testing.T) {
 		t.Fatal("password form must be hidden when nobody is allowlisted")
 	}
 }
-
 func TestAppleCallbackPostAllowedCrossSite(t *testing.T) {
 	env := newWebEnv(t)
 	post := func(path, origin, sfs string) (*http.Response, string) {

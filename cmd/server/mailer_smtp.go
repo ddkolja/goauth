@@ -5,9 +5,12 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/mail"
 	"net/smtp"
@@ -21,14 +24,15 @@ import (
 const defaultSMTPTimeout = 10 * time.Second
 
 type smtpMailer struct {
-	host      string
-	port      int
-	user      string
-	pass      string
-	from      mail.Address
-	tlsMode   string
-	timeout   time.Duration
-	tlsConfig *tls.Config // nil в продакшене; переопределяется в тестах для RootCAs
+	host       string
+	port       int
+	user       string
+	pass       string
+	from       mail.Address
+	tlsMode    string
+	timeout    time.Duration
+	tlsConfig  *tls.Config // nil в продакшене; переопределяется в тестах для RootCAs
+	randReader io.Reader   // nil в продакшене; переопределяется в тестах для ошибок rand.Read
 }
 
 var _ broker.Mailer = (*smtpMailer)(nil)
@@ -111,6 +115,30 @@ func (m *smtpMailer) tlsConfigForHost() *tls.Config {
 	return cfg
 }
 
+func (m *smtpMailer) generateMessageID() (string, error) {
+	at := strings.LastIndexByte(m.from.Address, '@')
+	if at < 0 || at == len(m.from.Address)-1 {
+		return "", errors.New("smtp: invalid from domain")
+	}
+	domain := m.from.Address[at+1:]
+	if hasHeaderControl(domain) || strings.ContainsAny(domain, " \t<>") {
+		return "", errors.New("smtp: invalid from domain")
+	}
+	var b [16]byte
+	if m.randReader != nil {
+		if _, err := io.ReadFull(m.randReader, b[:]); err != nil {
+			return "", fmt.Errorf("smtp: message-id entropy: %w", err)
+		}
+	} else if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("smtp: message-id entropy: %w", err)
+	}
+	msgID := "<" + hex.EncodeToString(b[:]) + "@" + domain + ">"
+	if hasHeaderControl(msgID) {
+		return "", errors.New("smtp: CR/LF not allowed in headers")
+	}
+	return msgID, nil
+}
+
 func (m *smtpMailer) send(ctx context.Context, to, subject, body string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("smtp: %w", err)
@@ -121,6 +149,10 @@ func (m *smtpMailer) send(ctx context.Context, to, subject, body string) error {
 	toAddr, err := mail.ParseAddress(strings.TrimSpace(to))
 	if err != nil || toAddr.Address == "" || hasHeaderControl(toAddr.Address) {
 		return errors.New("smtp: invalid recipient address")
+	}
+	messageID, err := m.generateMessageID()
+	if err != nil {
+		return err
 	}
 
 	sendCtx := ctx
@@ -186,6 +218,10 @@ func (m *smtpMailer) send(ctx context.Context, to, subject, body string) error {
 		return fmt.Errorf("smtp data: %w", err)
 	}
 
+	dateHeader := time.Now().UTC().Format(time.RFC1123Z)
+	if hasHeaderControl(dateHeader) {
+		return errors.New("smtp: CR/LF not allowed in headers")
+	}
 	fromHeader := m.from.Address
 	if m.from.Name != "" {
 		fromHeader = m.from.String()
@@ -193,6 +229,8 @@ func (m *smtpMailer) send(ctx context.Context, to, subject, body string) error {
 	msg := "From: " + fromHeader + "\r\n" +
 		"To: " + toAddr.Address + "\r\n" +
 		"Subject: " + subject + "\r\n" +
+		"Date: " + dateHeader + "\r\n" +
+		"Message-ID: " + messageID + "\r\n" +
 		"MIME-Version: 1.0\r\n" +
 		"Content-Type: text/plain; charset=UTF-8\r\n" +
 		"\r\n" +

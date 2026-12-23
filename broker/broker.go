@@ -157,10 +157,10 @@ type RefreshResult struct {
 // pendingTOTP — незавершённый логин между паролем и вторым фактором.
 // Живёт только в памяти процесса (без тикеров: истёкшие вычищаются лениво
 // на Begin/Complete); рестарт процесса = повторный логин.
-// requestID — привязка к запросу входа (BeginOAuthFlowForRequest):
-// непустое значение означает, что завершить challenge можно только
-// с тем же requestID (CompleteTOTPLoginForRequest); пустое — привязки
-// нет (локальный логин, прямой OAuth без request_id).
+// requestID — точная привязка к запросу входа (BeginOAuthFlowForRequest):
+// завершить challenge можно только с тем же самым requestID (непустой —
+// только через CompleteTOTPLoginForRequest с тем же requestID; пустой —
+// локальный логин и прямой OAuth — только с пустым requestID).
 type pendingTOTP struct {
 	user      AuthenticatedUser
 	requestID string
@@ -525,8 +525,28 @@ func (s *AuthService) FinalizeLogin(ctx context.Context, user AuthenticatedUser)
 	return s.finalizeLogin(ctx, user)
 }
 
+// FinalizeSessionReuse создаёт новую cookie-сессию и refresh-семью при
+// повторном использовании активной SSO-сессии, сохраняя исходные authTime и
+// expiresAt (абсолютный TTL сессии и OIDC auth_time/max_age не сдвигаются).
+// Нулевые/некорректные границы (expiresAt <= authTime) возвращают
+// store.ErrInvalidInput; истёкшая сессия (expiresAt <= now) — store.ErrTokenExpired.
+func (s *AuthService) FinalizeSessionReuse(ctx context.Context, user AuthenticatedUser, authTime, expiresAt time.Time) (LoginResult, error) {
+	now := s.now()
+	if authTime.IsZero() || expiresAt.IsZero() || !expiresAt.After(authTime) {
+		return LoginResult{}, fmt.Errorf("broker: invalid session window: %w", store.ErrInvalidInput)
+	}
+	if !expiresAt.After(now) {
+		return LoginResult{}, fmt.Errorf("broker: session expired: %w", store.ErrTokenExpired)
+	}
+	return s.finalizeLoginWindow(ctx, user, now, authTime, expiresAt)
+}
+
 func (s *AuthService) finalizeLogin(ctx context.Context, user AuthenticatedUser) (LoginResult, error) {
 	now := s.now()
+	return s.finalizeLoginWindow(ctx, user, now, now, now.Add(s.cfg.SessionTTL))
+}
+
+func (s *AuthService) finalizeLoginWindow(ctx context.Context, user AuthenticatedUser, now, authTime, expiresAt time.Time) (LoginResult, error) {
 	// Сначала семья: при падении сессии её можно отозвать одним токеном.
 	familyID, refreshToken, err := s.cfg.Refresh.CreateRefreshFamily(ctx, user.UserID, s.cfg.RefreshTTL)
 	if err != nil {
@@ -540,8 +560,8 @@ func (s *AuthService) finalizeLogin(ctx context.Context, user AuthenticatedUser)
 	sess, err := s.cfg.Sessions.CreateSession(ctx, store.NewSession{
 		TokenHash: store.HashToken(sessionToken),
 		Sub:       user.Sub,
-		AuthTime:  now,
-		ExpiresAt: now.Add(s.cfg.SessionTTL),
+		AuthTime:  authTime,
+		ExpiresAt: expiresAt,
 	})
 	if err != nil {
 		_ = s.cfg.Refresh.RevokeRefreshToken(ctx, refreshToken) // best-effort откат семьи
@@ -604,13 +624,13 @@ func (s *AuthService) CompleteTOTPLogin(ctx context.Context, challenge, code str
 }
 
 // CompleteTOTPLoginForRequest завершает прерванный логин кодом второго
-// фактора с привязкой к запросу входа. Если challenge выдан с непустым
-// requestID и передан другой requestID — ErrTOTPInvalid, challenge НЕ
-// сжигается (повтор с верным requestID в окне TTL разрешён). Пустой
-// requestID у challenge означает отсутствие привязки (локальный логин,
-// прямой OAuth) и завершается с любым requestID. Неудачный код challenge
-// не сжигает (защищает lockout 5/15мин в internal/totp); успех сжигает
-// challenge и финализирует сессию+семью.
+// фактора с точной привязкой к запросу входа (p.requestID == requestID).
+// При несовпадении requestID (в том числе если прямой challenge с пустым
+// p.requestID пытаются использовать для непустого requestID, или наоборот)
+// возвращается ErrTOTPInvalid, а challenge НЕ сжигается (повтор с верным
+// requestID в окне TTL разрешён). Неудачный код challenge не сжигает
+// (защищает lockout 5/15мин в internal/totp); успех сжигает challenge и
+// финализирует сессию+семью.
 func (s *AuthService) CompleteTOTPLoginForRequest(ctx context.Context, challenge, code, requestID string) (LoginResult, error) {
 	if challenge == "" {
 		return LoginResult{}, ErrTOTPInvalid
@@ -623,8 +643,8 @@ func (s *AuthService) CompleteTOTPLoginForRequest(ctx context.Context, challenge
 	if !ok || s.now().After(p.expires) {
 		return LoginResult{}, ErrTOTPInvalid
 	}
-	if p.requestID != "" && p.requestID != requestID {
-		// Чужой запрос: challenge остаётся валиден для своего requestID.
+	if p.requestID != requestID {
+		// Несовпадение привязки запроса: challenge остаётся валиден для своего requestID.
 		return LoginResult{}, ErrTOTPInvalid
 	}
 	// Свежая загрузка по sub: TOTP-стейт мог измениться после пароля.

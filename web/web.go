@@ -158,7 +158,7 @@ type LoginSeam interface {
 	PasswordLogin(ctx context.Context, requestID, email, password string) (oidc.LoginOutcome, error)
 	TOTPLogin(ctx context.Context, requestID, code string) (oidc.LoginOutcome, error)
 	CompleteLoginWithResult(ctx context.Context, requestID string, res broker.LoginResult, amr []string) error
-	CompleteSessionLogin(ctx context.Context, requestID, sub string, amr []string) (broker.LoginResult, error)
+	CompleteSessionLogin(ctx context.Context, requestID, sub string, authTime, expiresAt time.Time, amr []string) (broker.LoginResult, error)
 }
 
 // Compile-time проверки: конкретные типы wiring'а реализуют интерфейсы

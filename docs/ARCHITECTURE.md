@@ -41,10 +41,12 @@ POST /login ─ web.loginSubmit
   │         в БД sha256(token); каждая регистрация/логин = НОВАЯ строка (ротация)
   └─ request_id есть (OIDC-флоу): при валидной __Host-goauth-session и
        отсутствии prompt=login/истёкшего max_age — бесшовный SSO reuse
-       (oidc.Storage.CompleteSessionLogin + ротация cookie); иначе форма
-       или idp_hint → oidc.Storage.PasswordLogin (при TOTPRequired
-       password_user_sub персистится в auth.oidc_runtime_states) →
-       TOTPLogin → FinalizeLogin → redirect в /authorize/callback zitadel
+       (oidc.Storage.CompleteSessionLogin + ротация токена сессии с
+       сохранением исходных auth_time и expires_at); иначе форма или
+       idp_hint → oidc.Storage.PasswordLogin (при TOTPRequired
+       password_user_sub персистится в auth.oidc_runtime_states, а любая
+       устаревшая cookie goauth-totp-challenge очищается) → TOTPLogin →
+       FinalizeLogin → redirect в /authorize/callback zitadel
 ```
 
 Refresh-токены: семантика family+grace (ротация; повторное использование
@@ -99,16 +101,27 @@ restart-семантика — `docs/SECURITY.md` §5.
   проверяет `?idp_hint=` по allowlist `OAuthProviders`, удаляет его перед
   OP-декодером и добавляет в redirect `/login?request_id=...`. В `loginPage`
   сначала выполняется `tryReuseSessionForRequest` (`CompleteSessionLogin`),
-  а при её невыполнении и отсутствии `prompt=none` валидный `idp_hint`
-  сразу перенаправляет на `/oauth/<provider>/begin?request_id=...`.
+  которая ротирует токен сессии (отзывая прежний хэш и ставя новую
+  `__Host-goauth-session`), но **сохраняет исходные `auth_time` и
+  `expires_at`** в новой строке `auth.sessions` и в `auth_time` OIDC-запроса
+  — поэтому `max_age`, `id_token` `auth_time` и 24-часовой абсолютный TTL
+  сессии продолжают действовать без сброса. Если SSO reuse не сработал и
+  нет `prompt=none`, валидный `idp_hint` сразу перенаправляет на
+  `/oauth/<provider>/begin?request_id=...`.
 - Федеративный callback внутри OIDC-флоу: после `HandleOAuthCallback`
   брокер возвращает `LoginResult.OIDCRequestID` (сквозная связка через
   state-cookie); web завершает pending-запрос через
   `CompleteLoginWithResult` и возвращает браузер в OP-callback
   (`authCallbackRedirect`), а не на `/profile`. Ветка федеративного
-  TOTP: challenge в cookie `__Host-`-класса, `request_id` в форме —
-  завершение через `CompleteTOTPLoginForRequest` тем же механизмом. Env-конфиг
-  провайдеров, bootstrap-политика и сидирование — `docs/INTEGRATION.md`.
+  TOTP: challenge хранится в cookie `goauth-totp-challenge` (`Path=/login`,
+  `HttpOnly`, `Secure`, `SameSite=Lax` — без префикса `__Host-`, так как
+  `Path` ограничен `/login`), `request_id` передаётся в форме — завершение
+  идёт через `CompleteTOTPLoginForRequest` (со строгой проверкой точного
+  совпадения `requestID`) тем же механизмом. При парольном OIDC-входе с
+  2FA (`PasswordLogin` → `TOTPRequired`) любая устаревшая cookie
+  `goauth-totp-challenge` очищается, чтобы не перехватывать ветку
+  `Storage.TOTPLogin`. Env-конфиг провайдеров, bootstrap-политика и
+  сидирование — `docs/INTEGRATION.md`.
 
 ## OIDC OP (zitadel/oidc v3)
 

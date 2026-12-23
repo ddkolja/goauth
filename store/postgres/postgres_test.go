@@ -37,7 +37,7 @@ func TestMappersCompile(t *testing.T) {
 		stStateInsert, stStateConsume, stStateCleanup,
 		stStateUpsert, stStateGet, stStateDelete, stStateDeleteBySubject,
 		stStateDeleteByFamily, stStateCleanupUpdated,
-		stFederatedLink, stFederatedUser,
+		stFederatedLink, stFederatedUser, stFederatedListByUser,
 		stSessionTouch, stSessionRevokeByHash,
 	}
 	for _, id := range ids {

@@ -15,7 +15,9 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"net/mail"
 	"net/textproto"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -217,7 +219,47 @@ func splitHostPortInt(t *testing.T, addr string) (string, int) {
 	return h, p
 }
 
+var smtpMsgIDPattern = regexp.MustCompile(`^<[0-9a-f]{32}@example\.com>$`)
+
+func assertValidSMTPHeaders(t *testing.T, data, secretToken string) string {
+	t.Helper()
+	parsed, err := mail.ReadMessage(strings.NewReader(data))
+	if err != nil {
+		t.Fatalf("mail.ReadMessage: %v\nDATA:\n%s", err, data)
+	}
+	dateVal := parsed.Header.Get("Date")
+	if dateVal == "" {
+		t.Fatalf("missing Date header in DATA:\n%s", data)
+	}
+	parsedDate, err := time.Parse(time.RFC1123Z, dateVal)
+	if err != nil {
+		t.Fatalf("Date header %q is not valid RFC1123Z: %v", dateVal, err)
+	}
+	if !strings.HasSuffix(dateVal, " +0000") {
+		t.Fatalf("Date header %q must be UTC (+0000)", dateVal)
+	}
+	if _, err := parsed.Header.Date(); err != nil {
+		t.Fatalf("Header.Date parse %q: %v", dateVal, err)
+	}
+	if diff := time.Since(parsedDate); diff < -2*time.Minute || diff > 2*time.Minute {
+		t.Fatalf("Date header %q too far from now (%v)", dateVal, diff)
+	}
+	msgID := parsed.Header.Get("Message-ID")
+	if !smtpMsgIDPattern.MatchString(msgID) {
+		t.Fatalf("Message-ID %q does not match RFC 5322 <32-hex@example.com>", msgID)
+	}
+	for name, vals := range parsed.Header {
+		for _, v := range vals {
+			if secretToken != "" && strings.Contains(v, secretToken) {
+				t.Fatalf("header %s leaked token: %q", name, v)
+			}
+		}
+	}
+	return msgID
+}
+
 func TestSMTPMailerSTARTTLSAndSMTPS(t *testing.T) {
+	seenMsgIDs := map[string]bool{}
 	cases := []struct {
 		name        string
 		tlsMode     string
@@ -272,8 +314,10 @@ func TestSMTPMailerSTARTTLSAndSMTPS(t *testing.T) {
 			}
 
 			actionURL := "https://auth.example.com/confirm-email?token=secret-tok-123"
+			secretToken := "secret-tok-123"
 			if tc.reset {
 				actionURL = "https://auth.example.com/reset-password?token=secret-rst-456"
+				secretToken = "secret-rst-456"
 				err = m.SendPasswordReset(context.Background(), "user@example.com", actionURL)
 			} else {
 				err = m.SendEmailConfirmation(context.Background(), "user@example.com", actionURL)
@@ -307,8 +351,83 @@ func TestSMTPMailerSTARTTLSAndSMTPS(t *testing.T) {
 				!strings.Contains(got.data, actionURL) {
 				t.Fatalf("unexpected DATA:\n%s", got.data)
 			}
+			msgID := assertValidSMTPHeaders(t, got.data, secretToken)
+			if seenMsgIDs[msgID] {
+				t.Fatalf("duplicate Message-ID %q across emails", msgID)
+			}
+			seenMsgIDs[msgID] = true
 		})
 	}
+}
+
+type failingEntropyReader struct{}
+
+func (failingEntropyReader) Read([]byte) (int, error) {
+	return 0, errors.New("entropy unavailable")
+}
+
+func TestSMTPMailerUniqueMessageIDAndEntropyError(t *testing.T) {
+	t.Run("consecutive emails have unique Message-ID and valid Date", func(t *testing.T) {
+		srv := startMockSMTP(t, false, true, false, "", "")
+		host, port := splitHostPortInt(t, srv.addr)
+		m, err := newSMTPMailer(MailerConfig{
+			Kind:    "smtp",
+			Host:    host,
+			Port:    port,
+			From:    "noreply@example.com",
+			TLSMode: "starttls",
+		}, 5*time.Second)
+		if err != nil {
+			t.Fatalf("newSMTPMailer: %v", err)
+		}
+		m.tlsConfig = &tls.Config{
+			ServerName: host,
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    srv.pool,
+		}
+
+		const tok1, tok2 = "confirm-secret-1", "reset-secret-2"
+		if err := m.SendEmailConfirmation(context.Background(), "user@example.com", "https://auth.example.com/confirm-email?token="+tok1); err != nil {
+			t.Fatalf("send 1: %v", err)
+		}
+		if err := m.SendPasswordReset(context.Background(), "user@example.com", "https://auth.example.com/reset-password?token="+tok2); err != nil {
+			t.Fatalf("send 2: %v", err)
+		}
+
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		if len(srv.msgs) != 2 {
+			t.Fatalf("captured messages = %d, want 2", len(srv.msgs))
+		}
+		id1 := assertValidSMTPHeaders(t, srv.msgs[0].data, tok1)
+		id2 := assertValidSMTPHeaders(t, srv.msgs[1].data, tok2)
+		if id1 == id2 {
+			t.Fatalf("expected unique Message-ID headers, both were %q", id1)
+		}
+	})
+
+	t.Run("entropy read error fails send without leaking token", func(t *testing.T) {
+		m, err := newSMTPMailer(MailerConfig{
+			Kind:    "smtp",
+			Host:    "127.0.0.1",
+			Port:    587,
+			From:    "noreply@example.com",
+			TLSMode: "starttls",
+		}, time.Second)
+		if err != nil {
+			t.Fatalf("newSMTPMailer: %v", err)
+		}
+		m.randReader = failingEntropyReader{}
+
+		const tok = "secret-entropy-tok"
+		err = m.SendEmailConfirmation(context.Background(), "user@example.com", "https://auth.example.com/confirm-email?token="+tok)
+		if err == nil {
+			t.Fatal("expected error when entropy read fails")
+		}
+		if strings.Contains(err.Error(), tok) {
+			t.Fatalf("error leaked action token: %v", err)
+		}
+	})
 }
 
 func TestSMTPMailerHeaderInjectionRejected(t *testing.T) {

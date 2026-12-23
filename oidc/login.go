@@ -247,14 +247,23 @@ func (s *Storage) CompleteLoginWithAMR(ctx context.Context, requestID string, us
 }
 
 // CompleteSessionLogin завершает pending-запрос для уже аутентифицированной
-// активной сессии браузера: загружает активного (не удалённого) пользователя
-// по sub и финализирует запрос через CompleteLoginWithAMR.
-func (s *Storage) CompleteSessionLogin(ctx context.Context, requestID, sub string, amr []string) (broker.LoginResult, error) {
+// активной сессии браузера: проверяет границы (authTime, expiresAt), загружает
+// активного (не удалённого) пользователя по sub и ротирует сессию через
+// broker.FinalizeSessionReuse, сохраняя исходные authTime и expiresAt как в
+// новой строке auth.sessions, так и в st.authTime (для id_token auth_time и
+// последующих проверок max_age).
+func (s *Storage) CompleteSessionLogin(ctx context.Context, requestID, sub string, authTime, expiresAt time.Time, amr []string) (broker.LoginResult, error) {
 	if s.cfg.cfg.Broker == nil {
 		return broker.LoginResult{}, ErrNoBroker
 	}
 	if sub == "" {
 		return broker.LoginResult{}, fmt.Errorf("oidc: session user lookup: %w", store.ErrNotFound)
+	}
+	if authTime.IsZero() || expiresAt.IsZero() || !expiresAt.After(authTime) {
+		return broker.LoginResult{}, fmt.Errorf("oidc: invalid session window: %w", store.ErrInvalidInput)
+	}
+	if !expiresAt.After(s.cfg.now()) {
+		return broker.LoginResult{}, fmt.Errorf("oidc: session expired: %w", store.ErrTokenExpired)
 	}
 	user, err := s.cfg.cfg.Users.UserBySub(ctx, sub)
 	if err != nil {
@@ -274,7 +283,24 @@ func (s *Storage) CompleteSessionLogin(ctx context.Context, requestID, sub strin
 		EmailVerified:   user.EmailVerified,
 		TotpEnabled:     user.TotpEnabled,
 	}
-	return s.CompleteLoginWithAMR(ctx, requestID, authUser, amr)
+	st, err := s.pendingState(ctx, requestID)
+	if err != nil {
+		return broker.LoginResult{}, err
+	}
+	release, err := acquireLoginInFlight(st)
+	if err != nil {
+		return broker.LoginResult{}, err
+	}
+	defer release()
+
+	res, err := s.cfg.cfg.Broker.FinalizeSessionReuse(ctx, authUser, authTime, expiresAt)
+	if err != nil {
+		return broker.LoginResult{}, fmt.Errorf("oidc: finalize session reuse: %w", err)
+	}
+	if err := s.markDoneAndPersist(ctx, st, res, authUser.Sub, authTime, amr); err != nil {
+		return broker.LoginResult{}, err
+	}
+	return res, nil
 }
 
 // markDoneAndPersist — общий finish-путь: помечает pending-запрос done,
@@ -286,7 +312,10 @@ func (s *Storage) CompleteSessionLogin(ctx context.Context, requestID, sub strin
 // отзываются (best-effort). Внимание для TOTP-пути: из-за anti-replay
 // в internal/totp тот же одноразовый код повторно принять нельзя — после
 // отката пользователь должен ввести код следующего шага или backup-код.
-func (s *Storage) markDoneAndPersist(ctx context.Context, st *authRequestState, res broker.LoginResult, subject string, amr []string) error {
+func (s *Storage) markDoneAndPersist(ctx context.Context, st *authRequestState, res broker.LoginResult, subject string, authTime time.Time, amr []string) error {
+	if authTime.IsZero() {
+		authTime = s.cfg.now()
+	}
 	st.mu.Lock()
 	if st.done {
 		st.mu.Unlock()
@@ -297,7 +326,7 @@ func (s *Storage) markDoneAndPersist(ctx context.Context, st *authRequestState, 
 	prevPasswordUserSub := st.passwordUserSub
 	st.subject = subject
 	st.done = true
-	st.authTime = s.cfg.now()
+	st.authTime = authTime
 	st.amr = append([]string(nil), amr...)
 	st.login = &res
 	// passwordUser больше не нужен: повторные шаги закрывает Done.
@@ -369,7 +398,7 @@ func (s *Storage) CompleteLoginWithResult(ctx context.Context, requestID string,
 	}
 	defer release()
 
-	return s.markDoneAndPersist(ctx, st, res, res.User.Sub, amr)
+	return s.markDoneAndPersist(ctx, st, res, res.User.Sub, s.cfg.now(), amr)
 }
 
 func (s *Storage) completeLogin(ctx context.Context, st *authRequestState, user broker.AuthenticatedUser, amr []string) (broker.LoginResult, error) {
@@ -377,7 +406,7 @@ func (s *Storage) completeLogin(ctx context.Context, st *authRequestState, user 
 	if err != nil {
 		return broker.LoginResult{}, fmt.Errorf("oidc: finalize login: %w", err)
 	}
-	if err := s.markDoneAndPersist(ctx, st, res, user.Sub, amr); err != nil {
+	if err := s.markDoneAndPersist(ctx, st, res, user.Sub, s.cfg.now(), amr); err != nil {
 		return broker.LoginResult{}, err
 	}
 	return res, nil

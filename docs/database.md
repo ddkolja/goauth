@@ -47,6 +47,17 @@
 - Проверки бизнес-инвариантов на уровне БД: `CHECK` (положительные TTL, `expires_at > created_at`, допустимые статусы).
 - Уникальности — на уровне БД, а не только в коде: гонки параллельной регистрации закрываются constraint'ом.
 
+### Тип OIDC-клиента (`auth.clients.application_type`)
+
+- Колонка `auth.clients.application_type` имеет тип `TEXT NOT NULL DEFAULT 'web'`
+  и ограничение `CHECK (application_type IN ('web', 'native'))`
+  (имя ограничения: `ck_clients_application_type`).
+- `'web'` (значение по умолчанию) — веб-клиенты с точным совпадением
+  зарегистрированных `redirect_uris` и стандартными `http(s)`-ограничениями OP.
+- `'native'` — нативные (мобильные/десктопные) клиенты; в `oidc` маппится в
+  `op.ApplicationTypeNative`, что открывает зарегистрированные custom URI
+  schemes и динамические loopback-порты по RFC 8252.
+
 ## Индексы
 
 - Индекс на каждую колонку внешнего ключа.

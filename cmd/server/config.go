@@ -249,7 +249,9 @@ func loadConfig(getenv func(string) string) (Config, error) {
 }
 
 // mailerEnv читает MAILER (log по умолчанию, или smtp) и fail-fast проверяет
-// параметры SMTP при MAILER=smtp; пароль/логин никогда не печатаются в ошибках.
+// параметры SMTP: при MAILER=log (или неустановленном) любые SMTP_* запрещены,
+// при MAILER=smtp валидируются параметры доставки. Пароль/логин никогда не
+// печатаются в ошибках.
 func mailerEnv(ec *errConfig, getenv func(string) string) MailerConfig {
 	kind := strings.ToLower(strings.TrimSpace(getenv("MAILER")))
 	if kind == "" {
@@ -258,6 +260,19 @@ func mailerEnv(ec *errConfig, getenv func(string) string) MailerConfig {
 	mc := MailerConfig{Kind: kind}
 	switch kind {
 	case "log":
+		var setSMTP []string
+		for _, name := range []string{"SMTP_HOST", "SMTP_PORT", "SMTP_FROM", "SMTP_USER", "SMTP_PASS", "SMTP_TLS_MODE"} {
+			v := getenv(name)
+			if name != "SMTP_PASS" {
+				v = strings.TrimSpace(v)
+			}
+			if v != "" {
+				setSMTP = append(setSMTP, name)
+			}
+		}
+		if len(setSMTP) > 0 {
+			ec.addf("MAILER=log: SMTP variables (%s) are configured; set MAILER=smtp or unset SMTP_*", strings.Join(setSMTP, ", "))
+		}
 		return mc
 	case "smtp":
 	default:

@@ -123,9 +123,9 @@ func (s *Server) tryReuseSessionForRequest(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 
-	res, err := s.cfg.cfg.Storage.CompleteSessionLogin(r.Context(), rid, sc.Session.Sub, nil)
+	res, err := s.cfg.cfg.Storage.CompleteSessionLogin(r.Context(), rid, sc.Session.Sub, sc.Session.AuthTime, sc.Session.ExpiresAt, nil)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrTokenExpired) {
 			s.revokeSession(r.Context(), store.HashToken(sc.Token))
 			clearSessionCookie(w)
 			if promptNone {
@@ -202,6 +202,7 @@ func (s *Server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 			s.loginFailed(w, r, requestID, email)
 			return
 		case out.TOTPRequired:
+			clearCookie(w, totpChallengeCookieName, "/login")
 			s.totpChallengePage(w, requestID, out.Result.TOTPChallenge)
 			return
 		case out.Done:
@@ -851,7 +852,11 @@ func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, broker.ErrOAuthLinkingDenied):
 			flash = "Аккаунт с этим адресом уже существует, но вход через " + providerName + " к нему не привязан. Войдите через Google и привяжите " + providerName + " в профиле."
 		case errors.Is(err, broker.ErrOAuthEmailRequired):
-			flash = "Аккаунт Telegram не привязан. Войдите через Google и привяжите Telegram в профиле."
+			if providerID == "telegram" {
+				flash = "Аккаунт Telegram не привязан. Войдите по email или через Google/GitHub и привяжите Telegram в профиле."
+			} else {
+				flash = "Аккаунт " + providerName + " не вернул подтверждённый email и не привязан. Войдите по email или через другого провайдера и привяжите " + providerName + " в профиле."
+			}
 		}
 		s.renderPage(w, http.StatusForbidden, "message.html", pageData{
 			Title: "Вход через провайдера",
